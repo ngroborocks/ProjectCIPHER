@@ -1,0 +1,8 @@
+numpy>=1.26
+scipy>=1.11
+pandas>=2.0
+scikit-learn>=1.4
+pyriemann>=0.6
+# deep model (RTX 5090 needs CUDA 12.8 wheels):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+torch>=2.7

@@ -1,0 +1,121 @@
+"""Module 7 — build the cached dataset and the sealed train/test split.
+
+Outputs cache/<subject>.npz with
+    X        (N, 8, 375) float32   filtered, UN-normalised epochs [0, 1.5 s]
+    y        (N,)        int64     class index
+    session  (N,)        int64     one id per source file
+    order    (N,)        int64     trial index within its session (time order)
+    split    (N,)        'train'|'test'   last TEST_FRAC of each session = test
+    meta     json string           per-session provenance (markers source, QC counts)
+
+Normalisation is NOT done here; it happens inside each CV fold using
+training-fold statistics (see normalize()).
+"""
+import json
+from pathlib import Path
+import numpy as np
+from sklearn.model_selection import GroupKFold, StratifiedKFold
+from . import config as C
+from .io_brainflow import read_brainflow_csv, label_from_path
+from .filters import emg_filter
+from .marker_repair import repair
+from .epoching import cut
+from .qc import trial_mask
+
+
+def discover(subject_dir):
+    """Pick, per class, the CSV with the most samples that reads cleanly."""
+    best = {}
+    for p in sorted(Path(subject_dir).rglob("*.csv")):
+        lab = label_from_path(p)
+        if lab is None:
+            continue
+        try:
+            rec = read_brainflow_csv(p)
+        except ValueError as e:
+            print(f"  skip {p.relative_to(subject_dir)}: {e}")
+            continue
+        if lab not in best or rec.n > best[lab].n:
+            best[lab] = rec
+    return best
+
+
+def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
+    root = C.DATA_ROOT / C.SUBJECTS[name]
+    recs = discover(root)
+    X, y, sess, order, meta = [], [], [], [], {}
+    for sid, lab in enumerate(C.CLASSES):
+        if lab not in recs:
+            print(f"  {lab:6}: no usable file"); continue
+        rec = recs[lab]
+        markers, minfo = repair(rec)
+        if len(markers) < min_trials:
+            print(f"  {lab:6}: markers {minfo['source']} ({len(markers)}), skipping"); continue
+        xf = emg_filter(rec.signals)
+        ep, kept = cut(xf, markers)
+        keep, reasons = trial_mask(ep, kept, xf, rec.packet_drop_idx)   # hardware counter, not host timestamps
+        ep = ep[keep]
+        if len(ep) < min_trials:
+            print(f"  {lab:6}: only {len(ep)} trials after QC, skipping"); continue
+        X.append(ep); y += [C.CLASS_IDX[lab]] * len(ep)
+        sess += [sid] * len(ep); order += list(range(len(ep)))
+        meta[lab] = {"file": str(rec.path.relative_to(root)), "markers": minfo,
+                     "qc_dropped": reasons, "n_trials": int(len(ep)),
+                     "notes": rec.notes}
+        print(f"  {lab:6}: {len(ep):3d} trials  markers={minfo['source']:13}  qc={reasons}")
+    X = np.concatenate(X); y = np.array(y); sess = np.array(sess); order = np.array(order)
+    split = np.full(len(y), "train", dtype=object)
+    for s in np.unique(sess):
+        idx = np.flatnonzero(sess == s)
+        n_test = int(round(C.TEST_FRAC * len(idx)))
+        split[idx[-n_test:]] = "test"           # LAST block in time is sealed
+    out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out_dir / f"{name}.npz", X=X, y=y, session=sess,
+                        order=order, split=split.astype(str), meta=json.dumps(meta))
+    print(f"  saved {out_dir / (name + '.npz')}  X={X.shape}  test={int((split=='test').sum())}")
+    return X, y, sess, order, split, meta
+
+
+def load_subject(name, cache_dir=C.CACHE_DIR):
+    z = np.load(Path(cache_dir) / f"{name}.npz", allow_pickle=True)
+    return (z["X"], z["y"], z["session"], z["order"], z["split"], json.loads(str(z["meta"])))
+
+
+def train_test(name):
+    X, y, s, o, split, meta = load_subject(name)
+    tr = split == "train"; te = split == "test"
+    return (X[tr], y[tr], s[tr], o[tr]), (X[te], y[te], s[te], o[te]), meta
+
+
+class Normalizer:
+    """Per-channel z-score with TRAIN statistics. Keeps amplitude information."""
+    def fit(self, X):
+        self.mu = X.mean(axis=(0, 2), keepdims=True)
+        self.sd = X.std(axis=(0, 2), keepdims=True) + 1e-7
+        return self
+    def transform(self, X): return (X - self.mu) / self.sd
+    def fit_transform(self, X): return self.fit(X).transform(X)
+
+
+def folds(y, session, order, mode="blocked", n_splits=5):
+    """Yield (train_idx, test_idx) over the TRAIN portion only.
+
+    blocked : temporal n_splits blocks within each session (use while
+              class == session; reduces adjacent-trial leak).
+    session : GroupKFold on session id (use once classes are interleaved
+              across sessions; the honest protocol).
+    """
+    if mode == "session":
+        yield from GroupKFold(n_splits).split(y, y, groups=session)
+    elif mode == "blocked":
+        blk = np.empty(len(y), int)
+        for s in np.unique(session):
+            idx = np.flatnonzero(session == s)
+            idx = idx[np.argsort(order[idx])]
+            blk[idx] = (np.arange(len(idx)) * n_splits) // len(idx)
+        for k in range(n_splits):
+            yield np.flatnonzero(blk != k), np.flatnonzero(blk == k)
+    elif mode == "stratified":   # leaky; for reference only
+        yield from StratifiedKFold(n_splits, shuffle=True, random_state=C.SEED).split(y, y)
+    else:
+        raise ValueError(mode)
