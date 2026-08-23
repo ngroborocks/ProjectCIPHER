@@ -153,3 +153,72 @@ if len(mk) < 50:            # same guard dataset.build_subject() applies
 It cannot change Harshith's numbers — all ten of his sessions clear it. Say the
 word and it goes in as its own commit, with the Omar confound table appended to
 the summary.
+
+## Task 9 — cnn_lstm.py
+
+### Q9.1 What does `pool='last'` mean for a *bi*directional LSTM?
+"the last time step" is unambiguous for a unidirectional LSTM and ambiguous here.
+
+* (a) `seq[:, -1]` — the literal last row of the output sequence
+* (b) `h_n` — each direction's own final hidden state, concatenated
+
+**Chose (b).** They agree on the forward half and differ on the backward half:
+`seq[:, -1]` pairs a forward state that has consumed the whole trial with a
+backward state that has consumed exactly one time step, so half the 128-d
+vector would be near-contentless. Task 10 ablates `pool='last'` against
+`pool='mean'`, and (a) would make that comparison measure a crippled variant
+rather than last-state pooling. (b) is the standard reading and what
+`nn.LSTM` hands back for free. `test_last_pool_uses_both_directions_final_states`
+pins the distinction: forward half equals `seq[:, -1, :64]`, backward half
+does not.
+
+### Q9.2 Test (d) says "batch size 1 in eval mode works (BatchNorm)" — assert what?
+The first draft also asserted that train mode with a batch of 1 *raises*. It
+does not: `BatchNorm1d` over `(1, 32, 375)` still has 375 values per channel to
+normalise, so it only errors when the time dimension is 1 as well. The draft
+failed, and the assertion was wrong, not the model.
+
+* (a) assert only that the forward pass runs and the shape is right
+* (b) also assert the single-trial output equals the same trial's row from a
+  batched forward
+
+**Chose (b).** (a) passes against a model that ignored `eval()` entirely. The
+property that actually matters for deployment — one trial at a time — is that
+BatchNorm uses running statistics, which is exactly the equality in (b). The
+docstring records why no exception is expected.
+
+### Q9.3 Exactly four tests, or four plus coverage of the new argument?
+The acceptance line reads "4 tests pass on GPU"; the task also adds a `pool`
+argument, which those four do not touch.
+
+* (a) write only the four named tests
+* (b) write the four, plus tests for `pool`
+
+**Chose (b).** The four named tests are `test_a_*` through `test_d_*` and all
+pass on CUDA; the file holds 12 in total. Shipping a new argument with three
+modes and no test for it would be worse than the extra count. `test_device`
+prints the device so "on GPU" is evidenced rather than assumed.
+
+### Q9.4 `results/` is gitignored — the sweep JSON and summary are not in the repo
+Noticed while gating Task 9: `.gitignore` excludes `results/` wholesale, so the
+Task 8 commit contains only `docs/BATCH_QUESTIONS.md`.
+`results/classical_summary.md`, both `classical_<subject>_blocked.json` files,
+`filter_check.png` and `results/qc/*.png` from Tasks 3 and 5 all exist on disk
+and none are tracked.
+
+* (a) un-ignore `results/*.md` so the written summaries are versioned
+* (b) leave `.gitignore` alone
+
+**Chose (b).** It is the project's existing convention — Tasks 3 and 5 left
+their artefacts untracked the same way — and `.gitignore` is nobody's module
+this week. Worth raising separately: `classical_summary.md` and the Task 10
+`deep_summary.md` are written prose, not regenerable output, and they are the
+one thing in `results/` that arguably belongs in git.
+
+Related and now handled: `train_classical.py` writes
+`classical_<subject>_<mode>.json` on every run, so the bare anchor command
+(`--features riemann --models lda9+svm`) overwrites the 40-cell sweep with a
+single cell. It did exactly that during this gate. The sweep was re-run to
+restore it, and later gate anchors set `CIPHER_RESULTS` to a scratch directory
+— which config.py already supports — so a gate check cannot destroy a
+deliverable. No source change.
