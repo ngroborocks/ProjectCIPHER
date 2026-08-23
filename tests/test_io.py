@@ -92,3 +92,26 @@ def test_skipped_packet_is_a_drop(tmp_path):
     assert rec.packet_drops == 1
     assert rec.packet_drop_idx.tolist() == [6999]
     assert any("1 packet drops" in s for s in rec.notes)
+
+
+def test_leading_zero_rows_are_dropped(tmp_path):
+    """(f) BrainFlow's amplifier-settling rows (all 8 EXG exactly 0) are trimmed.
+
+    Left in place, remove_dc() turns each into an impulse the size of the
+    channel's DC offset. Everything downstream indexes samples, so markers,
+    timestamps and the packet counter must all shift with the signal.
+    """
+    n, k = 61 * C.SR, 3
+    d = make_rows(n)
+    d[:k, C.EMG_COLS] = 0.0                              # settling rows
+    d[:k, C.MARK_COL] = 0.0                              # ...and their markers
+    expect = np.flatnonzero(d[:, C.MARK_COL] != 0) - k
+
+    rec = read_brainflow_csv(write_csv(tmp_path / "lead.csv", d))
+
+    assert rec.n == n - k
+    assert rec.timestamps.shape == (n - k,)
+    assert (rec.signals[:, 0] != 0).all(), "first kept sample is still a zero row"
+    assert rec.markers.tolist() == expect.tolist(), "markers not re-indexed"
+    assert rec.packet_drops == 0, "trimming must not look like a dropped packet"
+    assert any("leading all-zero" in s for s in rec.notes)

@@ -35,6 +35,14 @@ def read_brainflow_csv(path, min_seconds=60.0) -> Recording:
     d = df.dropna(how="all").values
     if d.ndim != 2 or d.shape[1] < C.N_COLS:
         raise ValueError(f"{path.name}: expected {C.N_COLS} cols, got {d.shape}")
+    # BrainFlow emits amplifier-settling rows where all 8 EXG channels are
+    # exactly 0. remove_dc() later turns each into an impulse the size of the
+    # channel's DC offset (up to 36 mV), which rings through the notches and
+    # pollutes the spectrum. Trim them here, before anything indexes samples.
+    nonzero = np.flatnonzero((d[:, C.EMG_COLS] != 0).any(axis=1))
+    n_lead = int(nonzero[0]) if nonzero.size else d.shape[0]
+    if n_lead:
+        d = d[n_lead:]
     if d.shape[0] < min_seconds * C.SR:
         raise ValueError(f"{path.name}: only {d.shape[0]/C.SR:.1f}s, fragment")
     sig = d[:, C.EMG_COLS].T.astype(np.float64)
@@ -45,6 +53,8 @@ def read_brainflow_csv(path, min_seconds=60.0) -> Recording:
     span = ts[-1] - ts[0]
     sr_est = d.shape[0] / span if span > 0 else float("nan")
     rec = Recording(path, sig, mk, ts, drops, sr_est, packet_drop_idx=drop_idx)
+    if n_lead:
+        rec.notes.append(f"dropped {n_lead} leading all-zero EMG rows")
     if abs(sr_est - C.SR) > 2:
         rec.notes.append(f"timestamp-derived rate {sr_est:.1f} Hz != {C.SR} (stream gap?)")
     if drops:

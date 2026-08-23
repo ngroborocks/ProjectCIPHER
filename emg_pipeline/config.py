@@ -22,6 +22,10 @@ BAND_ORDER  = 4
 NOTCHES     = (60.0, 120.0)          # mains + 1st harmonic (120 < Nyquist)
 NOTCH_Q     = 30.0
 ENV_LP      = 10.0                   # Hz, envelope low-pass (QC / marker repair only)
+# Half-width of the mains_ratio() measurement window around each notch centre.
+# Must stay well inside the notch -3 dB bandwidth (60/NOTCH_Q = 2.0 Hz), or the
+# metric reports un-notched shoulder bins instead of residual mains.
+MAINS_METRIC_HALF_BW = 0.5           # Hz
 
 # ---- epoching ------------------------------------------------------------
 EPOCH       = (0.0, 1.5)             # s rel. to marker; deep model sees onset

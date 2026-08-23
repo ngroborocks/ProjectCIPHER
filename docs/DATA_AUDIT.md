@@ -43,3 +43,20 @@ Session identity is fully recoverable from electrode offsets. Until digits are i
 4. Per-session impedance log and a sidecar JSON with the cue sequence (so labels never depend on folder names).
 5. Any EEG data — none in the upload.
 6. Rest/no-speech class (needed for a usable device: it must know when nothing was said).
+
+## Broadband transients — Harshith Two / Three / Four (added 23 Aug 2026)
+Verifying `filters.py` turned up a second noise source in these three sessions,
+separate from mains. On **channel 6** of all three, the 58–62 Hz envelope sits at a
+0.55–0.86 µV median but spikes to 48–138 µV in short bursts scattered across the whole
+recording (~6–9 % of samples, t = 0–506 s, not time-locked to cues). These are
+**broadband movement/contact transients**, not 60 Hz interference: the notch removes
+mains by 56–74 dB at the exact 60 Hz bin in every Harshith file, but a 2 Hz-wide notch
+cannot touch a broadband step. Widening it is not the answer either — that would carve
+real EMG out of the passband. The mechanism that protects the dataset is **QC amplitude
+rejection** (`QC_PEAK_MULT = 5`), applied per trial after epoching, and it is the right
+place for it: the transients are impulsive and localised, so rejecting the affected
+trials is correct where filtering them is not. In practice it fires rarely here — 2
+trials in Two, 0 in Three, 0 in Four — because the largest excursions land in the
+inter-cue gaps (peak |filtered| outside epochs 172–267 µV vs 88–181 µV inside), and
+epochs cover only 30 % of each record. Nothing needs fixing; treat elevated
+`mains_ratio()` on these three sessions as a transient signature, not as residual mains.
