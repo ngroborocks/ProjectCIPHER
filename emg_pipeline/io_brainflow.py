@@ -29,7 +29,10 @@ class Recording:
 
 def read_brainflow_csv(path, min_seconds=60.0) -> Recording:
     path = Path(path)
-    d = pd.read_csv(path, sep="\t", header=None).values
+    # comment="%" skips OpenBCI GUI export headers; dropna(how="all") drops a
+    # trailing empty / whitespace-only line, which pandas reads as an all-NaN row.
+    df = pd.read_csv(path, sep="\t", header=None, comment="%", skip_blank_lines=True)
+    d = df.dropna(how="all").values
     if d.ndim != 2 or d.shape[1] < C.N_COLS:
         raise ValueError(f"{path.name}: expected {C.N_COLS} cols, got {d.shape}")
     if d.shape[0] < min_seconds * C.SR:

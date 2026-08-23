@@ -1,0 +1,94 @@
+"""Module 2 tests — read_brainflow_csv on synthetic BrainFlow-RAW files.
+
+Every file is written to tmp_path; nothing here touches $CIPHER_DATA.
+"""
+import io
+
+import numpy as np
+import pytest
+
+from emg_pipeline import config as C
+from emg_pipeline.io_brainflow import read_brainflow_csv
+
+GUI_HEADER = [
+    "%OpenBCI Raw EXG Data",
+    "%Number of channels = 8",
+    "%Sample Rate = 250 Hz",
+    "%Board = OpenBCI_GUI$BoardCytonSerial",
+]
+
+
+def make_rows(n_rows, packet=None, n_cols=C.N_COLS, seed=0):
+    """A plausible BrainFlow-RAW block: packet counter, 8 EXG, timestamp, marker.
+
+    n_cols < C.N_COLS truncates from the right (a malformed export).
+    """
+    rng = np.random.default_rng(seed)
+    d = np.zeros((n_rows, C.N_COLS))
+    d[:, C.PKT_COL] = np.arange(n_rows) % 256 if packet is None else packet
+    d[:, C.EMG_COLS] = rng.normal(0.0, 20.0, (n_rows, C.N_CH))
+    d[:, C.TS_COL] = 1.7e9 + np.arange(n_rows) / C.SR
+    d[::int(C.CUE_PERIOD_S * C.SR), C.MARK_COL] = 1.0
+    return d[:, :n_cols]
+
+
+def write_csv(path, d, header=False, trailing_blank=False):
+    buf = io.StringIO()
+    np.savetxt(buf, d, delimiter="\t", fmt="%.6f")
+    text = ("\n".join(GUI_HEADER) + "\n" if header else "") + buf.getvalue()
+    if trailing_blank:
+        text += "\n"
+    path.write_text(text)
+    return path
+
+
+def test_valid_file_parses(tmp_path):
+    """(a) correct shape parses — including a '%' header and a trailing empty line."""
+    n = 61 * C.SR
+    p = write_csv(tmp_path / "ok.csv", make_rows(n), header=True, trailing_blank=True)
+    rec = read_brainflow_csv(p)
+    assert rec.signals.shape == (C.N_CH, n)
+    assert rec.signals.dtype == np.float64
+    assert rec.timestamps.shape == (n,)
+    assert rec.n == n
+    assert rec.duration_s == pytest.approx(61.0)
+    assert len(rec.markers) == int(np.ceil(n / (C.CUE_PERIOD_S * C.SR)))
+    assert rec.packet_drops == 0
+    assert rec.sr_est == pytest.approx(C.SR, abs=0.5)
+
+
+def test_wrong_column_count_raises(tmp_path):
+    """(b) a 23-column file is rejected."""
+    p = write_csv(tmp_path / "narrow.csv", make_rows(61 * C.SR, n_cols=C.N_COLS - 1))
+    with pytest.raises(ValueError, match="cols"):
+        read_brainflow_csv(p)
+
+
+def test_fragment_raises(tmp_path):
+    """(c) a 30 s file is rejected as a fragment."""
+    p = write_csv(tmp_path / "short.csv", make_rows(30 * C.SR))
+    with pytest.raises(ValueError, match="fragment"):
+        read_brainflow_csv(p)
+
+
+def test_packet_wrap_is_not_a_drop(tmp_path):
+    """(d) the 255 -> 0 wrap of the Cyton packet counter is not a drop."""
+    n = 61 * C.SR                                    # ~59 wraps
+    packet = np.arange(n) % 256
+    assert (np.diff(packet) < 0).sum() >= 50, "test file must contain wraps"
+    p = write_csv(tmp_path / "wrap.csv", make_rows(n, packet=packet))
+    rec = read_brainflow_csv(p)
+    assert rec.packet_drops == 0
+    assert rec.packet_drop_idx.size == 0
+    assert not any("packet drops" in s for s in rec.notes)
+
+
+def test_skipped_packet_is_a_drop(tmp_path):
+    """(e) a missing packet (…6, 8…) is counted, and located."""
+    n = 61 * C.SR
+    packet = np.delete(np.arange(n + 1) % 256, 7000)[:n]   # packet 7000 never arrived
+    p = write_csv(tmp_path / "drop.csv", make_rows(n, packet=packet))
+    rec = read_brainflow_csv(p)
+    assert rec.packet_drops == 1
+    assert rec.packet_drop_idx.tolist() == [6999]
+    assert any("1 packet drops" in s for s in rec.notes)
