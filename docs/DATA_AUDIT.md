@@ -10,7 +10,36 @@ Pipeline reads **original** Harshith files (`Harshith_Recording/`) and the
 | **Two, Three, Four, Five** | **0** | grid reconstructed from EMG envelope | the hand-edited grid (start=150) was wrong by +0.51 s for Four and +0.24 s for Five; Two/Three were within 50 ms |
 QC dropped 9 trials total (amplitude). No packet drops. DC offsets −45…+15 mV (fine). 60 Hz is 7–20× the EMG band on the raw signal — a recording-environment problem; notches handle it for now.
 
-Marker reconstruction accuracy, validated on the six sessions with real markers: error +20 to +120 ms (mean +40 ms, now subtracted). Labels for 2/3/4/5 are therefore correct to ~0.1 s; fine for a 1.5 s epoch, but report it.
+Marker reconstruction accuracy, validated on the six sessions with real markers
+(`tests/test_marker_repair.py`, `python scripts/audit_data.py --force`): **mean
+|error| 21 ms, worst 44 ms, signed bias −0.5 ms**, scored against *every* real
+marker in each session rather than only the first. Labels for 2/3/4/5 are
+therefore correct to ~40 ms. Reconstruction also generalises to Omar's seven
+marker-bearing sessions: mean |error| 50 ms, worst 112 ms (his stimulus timer
+runs a shade slower than Harshith's, see below).
+
+Two defects found on 23 Aug 2026 while writing that test, both now fixed:
+
+* **Period.** The grid was built at exactly 5.000 s. Least-squares fitting
+  marker index against sample index over the 13 sessions with regular markers
+  puts the real interval at 5.0015 s (Harshith, sd 0.00005 s over 6 sessions)
+  to 5.0034 s (Omar) — the stimulus timer runs ~0.03 % slow against the Cyton
+  sample clock. A round 5.000 s is 0.38 samples short per cue, so the grid was
+  landing on the first cue and then walking off to **−164 ms by cue 100**.
+  `C.CUE_PERIOD_S` now carries the measured value as a fallback prior, and
+  `marker_repair.period_from_markers()` fits the interval per session whenever
+  that session recorded usable markers.
+* **Phase.** The burst template was correlated against the folded envelope
+  without mean subtraction, so the match was dominated by the fold's DC level
+  and its peak tracked burst *duration* (which varies ~0.5 s between digits)
+  instead of burst onset (stable to within 0.1 s). Mean-subtracting the
+  template makes it a proper matched filter; the residual lag then drops to
+  −0.5 ms, so `BIAS_SAMPLES` went from 10 samples (40 ms) to 0.
+
+Neither fix changes trial counts (994 / 690) or accuracy (74.1 % → 74.4 %); it
+shifts the four reconstructed Harshith sessions by 12–84 ms at cue 0 and
+removes up to 164 ms of drift by the end of each. The six recorded-marker
+sessions are byte-identical, since those use their real markers.
 
 ## Omar — 7 digits usable, 690 trials after QC (140 sealed test)
 | digit | status |
@@ -39,7 +68,7 @@ Session identity is fully recoverable from electrode offsets. Until digits are i
 ## What is still missing from the dataset
 1. Interleaved-digit sessions (the only fix for the confound).
 2. Omar Zero / Four / Eight.
-3. A hardware or stimulus-program marker source (current markers are keypresses with ~10 ms jitter; four sessions had none at all).
+3. A marker source on every session. The markers that *were* recorded are not keypresses — they sit on a straight line to a 0.4-sample (1.6 ms) RMS residual, so they are program-emitted and trustworthy. The gap is coverage: four Harshith sessions recorded none at all, and a sidecar JSON with the cue schedule would remove the need to reconstruct anything.
 4. Per-session impedance log and a sidecar JSON with the cue sequence (so labels never depend on folder names).
 5. Any EEG data — none in the upload.
 6. Rest/no-speech class (needed for a usable device: it must know when nothing was said).

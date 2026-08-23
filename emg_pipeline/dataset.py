@@ -49,6 +49,10 @@ def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
             print(f"  {lab:6}: no usable file"); continue
         rec = recs[lab]
         markers, minfo = repair(rec)
+        if minfo["source"] == "low_confidence":
+            print(f"  {lab:6}: WARNING reconstructed grid, fold confidence "
+                  f"{minfo['confidence']:.2f} < {C.MARKER_CONF_MIN}: no clear "
+                  f"cue-locked burst, trial timing for this session is suspect")
         if len(markers) < min_trials:
             print(f"  {lab:6}: markers {minfo['source']} ({len(markers)}), skipping"); continue
         xf = emg_filter(rec.signals)

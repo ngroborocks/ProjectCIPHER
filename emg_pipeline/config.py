@@ -14,7 +14,15 @@ PKT_COL     = 0                      # packet counter, wraps at 256
 TS_COL      = 22                     # unix timestamp
 MARK_COL    = 23                     # marker channel, nonzero = cue onset
 N_COLS      = 24
-CUE_PERIOD_S = 5.0                   # stimulus program cues every 5 s
+CUE_PERIOD_S = 5.0015                # stimulus program cue interval, seconds
+# Measured, not assumed. Least-squares fit of marker index -> sample index over
+# the 13 sessions (both subjects) that recorded regular markers gives 5.0015 s
+# for Harshith (sd 0.00005 s over 6 sessions) and 5.0016-5.0034 s for Omar: the
+# stimulus timer runs ~0.03 % slow against the Cyton sample clock. Assuming a
+# round 5.000 s costs 0.38 samples per cue, which compounds to 160 ms of grid
+# drift by the 100th cue. This is only the fallback prior -- marker_repair
+# .period_from_markers() measures the interval per session whenever that
+# session recorded usable markers.
 
 # ---- filtering -----------------------------------------------------------
 BAND        = (20.0, 110.0)          # Hz, EMG band (110 < Nyquist 125)
@@ -26,6 +34,13 @@ ENV_LP      = 10.0                   # Hz, envelope low-pass (QC / marker repair
 # Must stay well inside the notch -3 dB bandwidth (60/NOTCH_Q = 2.0 Hz), or the
 # metric reports un-notched shoulder bins instead of residual mains.
 MAINS_METRIC_HALF_BW = 0.5           # Hz
+
+# ---- marker repair -------------------------------------------------------
+# Fold peak/mean below this -> grid is returned but flagged 'low_confidence'.
+MARKER_CONF_MIN        = 1.2
+PERIOD_FIT_MIN_MARKERS = 20      # fewest markers worth least-squares fitting
+PERIOD_FIT_MAX_RESID_S = 0.05    # RMS off the fitted line -> not a program grid
+PERIOD_FIT_TOL_FRAC    = 0.01    # fitted period this far from CUE_PERIOD_S -> reject
 
 # ---- epoching ------------------------------------------------------------
 EPOCH       = (0.0, 1.5)             # s rel. to marker; deep model sees onset
