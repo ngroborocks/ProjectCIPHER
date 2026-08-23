@@ -28,14 +28,14 @@ def main():
     ap.add_argument("--final-test", action="store_true")
     ap.add_argument("--model", default="svm_rbf"); ap.add_argument("--feature", default="hudgins")
     a = ap.parse_args()
-    (X, y, s, o), (Xte, yte, _, _), meta = train_test(a.subject)
+    (X, y, s, o, sp), (Xte, yte, _, _, _), meta = train_test(a.subject)
     classes = np.unique(y); labels = [C.CLASSES[c] for c in classes]
     print(f"{a.subject}: train={X.shape} test={Xte.shape} classes={labels}  chance={100/len(classes):.1f}%\n")
     results = {}
     for fn in a.features:
         for mn in a.models:
             t0 = time.time(); fm = []
-            for tr, te in folds(y, s, o, a.mode):
+            for tr, te in folds(y, s, o, a.mode, split=sp):
                 Ftr, Fte = featurize(fn, X[tr], X[te])
                 m = make(mn, len(classes)).fit(Ftr, y[tr])
                 fm.append(metrics(y[te], m.predict(Fte), labels=classes))
@@ -44,7 +44,7 @@ def main():
     if a.perm:
         def fp(Ftr, ytr, Fte): return make("lda", len(classes)).fit(Ftr, ytr).predict(Fte)
         F = FEATURE_SETS["hudgins"](X)
-        p95, pm = permutation_chance(fp, F, y, folds(y, s, o, a.mode), a.perm)
+        p95, pm = permutation_chance(fp, F, y, folds(y, s, o, a.mode, split=sp), a.perm)
         print(f"\n  permutation chance (hudgins/lda, {a.perm} shuffles): mean={pm*100:.1f}%  95th={p95*100:.1f}%")
         results["permutation_chance"] = {"mean": pm, "p95": p95}
     save(C.RESULTS_DIR / f"classical_{a.subject}_{a.mode}.json", results)

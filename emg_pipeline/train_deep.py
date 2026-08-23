@@ -65,12 +65,12 @@ def main():
     a = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     print("device", dev)
-    (X, y, s, o), (Xte, yte, ste, ote), meta = train_test(a.subject)
+    (X, y, s, o, sp), (Xte, yte, ste, ote, _), meta = train_test(a.subject)
     classes = np.unique(y); remap = {c: i for i, c in enumerate(classes)}
     y = np.vectorize(remap.get)(y); yte = np.vectorize(remap.get)(yte)
     labels = [C.CLASSES[c] for c in classes]
     t0 = time.time(); fm = []
-    for k, (tr, te) in enumerate(folds(y, s, o, a.mode)):
+    for k, (tr, te) in enumerate(folds(y, s, o, a.mode, split=sp)):
         # last 15% (in time) of each session in the training fold -> validation
         va = np.zeros(len(tr), bool)
         for ss in np.unique(s[tr]):

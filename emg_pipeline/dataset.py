@@ -104,9 +104,15 @@ def load_subject(name, cache_dir=C.CACHE_DIR):
 
 
 def train_test(name):
+    """(X, y, session, order, split) for the train portion, then the sealed one.
+
+    The split column travels with each portion so callers can hand it to
+    folds(), which refuses to build a fold out of a sealed trial.
+    """
     X, y, s, o, split, meta = load_subject(name)
     tr = split == "train"; te = split == "test"
-    return (X[tr], y[tr], s[tr], o[tr]), (X[te], y[te], s[te], o[te]), meta
+    return ((X[tr], y[tr], s[tr], o[tr], split[tr]),
+            (X[te], y[te], s[te], o[te], split[te]), meta)
 
 
 class Normalizer:
@@ -119,14 +125,35 @@ class Normalizer:
     def fit_transform(self, X): return self.fit(X).transform(X)
 
 
-def folds(y, session, order, mode="blocked", n_splits=5):
+def folds(y, session, order, mode="blocked", n_splits=5, split=None):
     """Yield (train_idx, test_idx) over the TRAIN portion only.
 
     blocked : temporal n_splits blocks within each session (use while
               class == session; reduces adjacent-trial leak).
     session : GroupKFold on session id (use once classes are interleaved
               across sessions; the honest protocol).
+    split   : optional per-row split labels for the rows being handed in.
+              When given, a single split == "test" row raises ValueError, so
+              the seal stops being a caller convention and becomes structural.
+              Checked eagerly, at call time, not on first iteration.
     """
+    if split is not None:
+        split = np.asarray(split)
+        if len(split) != len(y):
+            raise ValueError(f"split has {len(split)} rows but y has {len(y)}")
+        bad = np.flatnonzero(split == "test")
+        if bad.size:
+            shown = ", ".join(str(int(i)) for i in bad[:10])
+            if bad.size > 10:
+                shown += f", ... ({bad.size - 10} more)"
+            raise ValueError(
+                f"folds() was handed {bad.size} sealed trials (split == 'test') "
+                f"at indices [{shown}]; cross-validation runs on the train "
+                f"portion only (see train_test())")
+    return _folds(y, session, order, mode, n_splits)
+
+
+def _folds(y, session, order, mode, n_splits):
     if mode == "session":
         yield from GroupKFold(n_splits).split(y, y, groups=session)
     elif mode == "blocked":
@@ -141,3 +168,34 @@ def folds(y, session, order, mode="blocked", n_splits=5):
         yield from StratifiedKFold(n_splits, shuffle=True, random_state=C.SEED).split(y, y)
     else:
         raise ValueError(mode)
+
+
+def stats(name, cache_dir=C.CACHE_DIR):
+    """Print trials per class per split for a cached subject, and return them.
+
+    Only *counts* the sealed rows -- it never hands back or reads X[test] -- so
+    this is safe to run at any point before the final test.
+    """
+    X, y, sess, order, split, meta = load_subject(name, cache_dir)
+    present = [c for c in C.CLASSES if (y == C.CLASS_IDX[c]).any()]
+    print(f"{name}: {len(y)} trials, {len(present)} classes, "
+          f"{X.shape[1]} ch x {X.shape[2]} samples, TEST_FRAC={C.TEST_FRAC}")
+    print(f"{'class':8}{'session':>8}{'train':>7}{'test':>6}{'total':>7}{'test%':>7}")
+    table = {}
+    for c in present:
+        m = y == C.CLASS_IDX[c]
+        n_tr = int((split[m] == "train").sum())
+        n_te = int((split[m] == "test").sum())
+        sids = sorted({int(v) for v in sess[m]})
+        table[c] = {"train": n_tr, "test": n_te, "total": n_tr + n_te, "sessions": sids}
+        print(f"{c:8}{','.join(map(str, sids)):>8}{n_tr:7d}{n_te:6d}{n_tr + n_te:7d}"
+              f"{100 * n_te / (n_tr + n_te):7.1f}")
+    n_tr = int((split == "train").sum()); n_te = int((split == "test").sum())
+    print(f"{'TOTAL':8}{'':>8}{n_tr:7d}{n_te:6d}{len(y):7d}{100 * n_te / len(y):7.1f}")
+    return table
+
+
+if __name__ == "__main__":
+    import sys
+    for _name in (sys.argv[1:] or sorted(C.SUBJECTS)):
+        stats(_name)

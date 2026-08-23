@@ -17,13 +17,19 @@ from .evaluate import metrics
 
 def load_window(subject, window, dc_only=False):
     root = C.DATA_ROOT / C.SUBJECTS[subject]
-    X, y, s, o = [], [], [], []
+    X, y, s, o, sp = [], [], [], [], []
     for sid, lab in enumerate(C.CLASSES):
         recs = discover(root)
         if lab not in recs: continue
         rec = recs[lab]; mk, _ = repair(rec); xf = emg_filter(rec.signals)
         ep, kept = cut(xf, mk, window)
-        n = int(len(ep) * (1 - C.TEST_FRAC)); ep = ep[:n]      # respect the sealed split
+        # label every epoch, then keep only the head: the labels handed to
+        # folds() are the ones this truncation is claiming to produce, so
+        # dropping the truncation trips the guard instead of leaking silently.
+        lab_all = np.full(len(ep), "train", dtype="<U5")
+        n = int(len(ep) * (1 - C.TEST_FRAC)); lab_all[n:] = "test"
+        ep = ep[:n]                                            # respect the sealed split
+        sp.append(lab_all[:len(ep)])
         if dc_only:
             raw = rec.signals[:, :]
             feats = [np.r_[raw[:, m:m + ep.shape[2]].mean(1), raw[:, m:m + ep.shape[2]].std(1)] for m in kept[:n]]
@@ -31,12 +37,13 @@ def load_window(subject, window, dc_only=False):
         else:
             X.append(hudgins(ep))
         y += [C.CLASS_IDX[lab]] * n; s += [sid] * n; o += list(range(n))
-    return np.concatenate(X), np.array(y), np.array(s), np.array(o)
+    return (np.concatenate(X), np.array(y), np.array(s), np.array(o),
+            np.concatenate(sp))
 
 
-def cv(F, y, s, o):
+def cv(F, y, s, o, sp):
     accs = []
-    for tr, te in folds(y, s, o, "blocked"):
+    for tr, te in folds(y, s, o, "blocked", split=sp):
         accs.append(metrics(y[te], make("lda").fit(F[tr], y[tr]).predict(F[te]))["acc"])
     return np.mean(accs)
 
@@ -48,5 +55,5 @@ if __name__ == "__main__":
     for name, win, dc in (("BURST [0.2,1.2] (real model)", C.BURST, False),
                           ("REST  [3.0,4.0] (should be ~chance)", C.REST, False),
                           ("DC-only mean/std (pure session fingerprint)", C.BURST, True)):
-        F, y, s, o = load_window(sub, win, dc)
-        print(f"  {name:46} {cv(F, y, s, o)*100:5.1f}%")
+        F, y, s, o, sp = load_window(sub, win, dc)
+        print(f"  {name:46} {cv(F, y, s, o, sp)*100:5.1f}%")
