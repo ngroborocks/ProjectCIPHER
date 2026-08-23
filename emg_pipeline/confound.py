@@ -2,6 +2,13 @@
 
 Runs the same model on three windows. If REST and DC-only stay far above
 chance the classifier is reading the session, not the digit.
+
+Which sessions count is decided exactly as dataset.build_subject() decides it:
+a class needs `min_trials` repaired markers and `min_trials` epochs that fit
+inside the window, or it is skipped. Omar Zero and Omar Four are the reason --
+both are long enough to survive discover() but yield no usable markers, so
+without the guard cut() hands back an empty array and the run dies before it
+prints a table.
 """
 import numpy as np
 from . import config as C
@@ -15,14 +22,21 @@ from .classical import make
 from .evaluate import metrics
 
 
-def load_window(subject, window, dc_only=False):
+def load_window(subject, window, dc_only=False, min_trials=50):
     root = C.DATA_ROOT / C.SUBJECTS[subject]
     X, y, s, o, sp = [], [], [], [], []
     for sid, lab in enumerate(C.CLASSES):
         recs = discover(root)
         if lab not in recs: continue
-        rec = recs[lab]; mk, _ = repair(rec); xf = emg_filter(rec.signals)
+        rec = recs[lab]; mk, minfo = repair(rec)
+        if len(mk) < min_trials:      # same rule as dataset.build_subject()
+            print(f"  {lab:6}: markers {minfo['source']} ({len(mk)}), skipping")
+            continue
+        xf = emg_filter(rec.signals)
         ep, kept = cut(xf, mk, window)
+        if len(ep) < min_trials:      # too few cues leave room for this window
+            print(f"  {lab:6}: only {len(ep)} epochs fit {window}, skipping")
+            continue
         # label every epoch, then keep only the head: the labels handed to
         # folds() are the ones this truncation is claiming to produce, so
         # dropping the truncation trips the guard instead of leaking silently.

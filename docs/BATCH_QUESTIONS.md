@@ -88,8 +88,10 @@ the exact command is recorded at the top of results/classical_summary.md. Not
 tuning: no hyper-parameter, threshold or fold definition moved.
 
 ### Q8.2 `python -m emg_pipeline.confound omar` crashes — fix it or report it?
-**Not resolved. Needs sign-off before anyone acts on it.** Harshith's three-row
-table ran fine and is in the summary; Omar's is missing.
+**RESOLVED — approved and done.** Option (a) was authorised after the batch
+finished and landed as its own commit, "confound.py: guard unusable classes;
+add omar confound table". The original write-up is kept below unedited, with
+the outcome at the end.
 
 ```
 File "emg_pipeline/confound.py", line 38, in load_window
@@ -150,9 +152,21 @@ if len(mk) < 50:            # same guard dataset.build_subject() applies
     continue
 ```
 
-It cannot change Harshith's numbers — all ten of his sessions clear it. Say the
-word and it goes in as its own commit, with the Omar confound table appended to
-the summary.
+It cannot change Harshith's numbers — all ten of his sessions clear it.
+
+**Outcome.** The guard went in as `min_trials=50`, applied twice to mirror
+dataset.py exactly: once on the repaired markers and once on the epochs that
+fit the requested window (the second matters for REST [3.0, 4.0], whose +750
+sample offset drops more cues off the end of a recording than BURST does).
+Skipped classes now print the reason instead of crashing.
+
+Omar's table: BURST 82.6 %, REST 49.1 %, DC-only 100.0 %, chance 14.3 % —
+a burst-minus-rest gap of 33.5 points, against 23.3 for Harshith. Appended to
+results/classical_summary.md.
+
+The prediction that Harshith could not move was checked rather than assumed:
+re-run after the change he gives 60.5 / 37.2 / 100.0, identical to the table
+published before it.
 
 ## Task 9 — cnn_lstm.py
 
