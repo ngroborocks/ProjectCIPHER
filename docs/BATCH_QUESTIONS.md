@@ -68,3 +68,88 @@ on float64 as the acceptance line asks, and
 `test_ar_on_float32_input_agrees_to_promotion_noise` pins the dtype gap at 1e-4
 with the reason written down. `hudgins` needed none of this: it is bit-identical
 to the loop in both dtypes (asserted `== 0.0`).
+
+## Task 8 — classical.py + train_classical.py
+
+### Q8.1 Does "the complete sweep" include the `envelope` set Task 7 just added?
+The two commands the task gives use the script's `--features` default, which is
+`hudgins hudgins+ar bandpower riemann` — it predates `envelope`.
+
+* (a) run the commands verbatim; `envelope` is absent from the summary
+* (b) add `envelope` to the argparse default in train_classical.py, then run
+  the commands verbatim
+* (c) keep the source unchanged and pass all five sets on the command line
+
+**Chose (c).** A sweep that silently omits a registered feature set is not
+complete, and Task 11 picks its frozen model out of this table — a set that
+never ran cannot be considered. (b) would do the same but leaves a source edit
+behind that changes what every future invocation does; (c) touches nothing and
+the exact command is recorded at the top of results/classical_summary.md. Not
+tuning: no hyper-parameter, threshold or fold definition moved.
+
+### Q8.2 `python -m emg_pipeline.confound omar` crashes — fix it or report it?
+**Not resolved. Needs sign-off before anyone acts on it.** Harshith's three-row
+table ran fine and is in the summary; Omar's is missing.
+
+```
+File "emg_pipeline/confound.py", line 38, in load_window
+    X.append(hudgins(ep))
+numpy.exceptions.AxisError: axis 2 is out of bounds for array of dimension 1
+```
+
+Cause, confirmed: `dataset.build_subject()` drops a session whose markers come
+back unreliable —
+
+```python
+if len(markers) < min_trials:
+    print(f"  {lab:6}: markers {minfo['source']} ({len(markers)}), skipping"); continue
+```
+
+— and `confound.load_window()` has no equivalent. Omar Zero and Omar Four are
+long enough to survive `discover()` but yield zero usable markers (both are
+listed unusable in docs/DATA_AUDIT.md), so `epoching.cut()` returns
+`np.asarray([], dtype=float32)`, shape `(0,)`, and the feature call gets a 1-D
+array. Harshith has ten usable sessions, so the path never ran there.
+
+**Pre-existing, not a Task 7 regression.** Task 7's batched `hudgins` raises at
+the empty array; the old per-trial loop returned shape `(0,)` instead and the
+same run then died 20 lines later at `np.concatenate` ("all the input arrays
+must have same number of dimensions"). Both orderings fail before printing a
+table. Reproduced directly:
+
+```
+cut() with 0 markers -> (0,) ndim 1
+OLD loop hudgins:    returned (0,) float64
+NEW batched hudgins: raised AxisError axis 2 is out of bounds for array of dimension 1
+np.concatenate([(0,), (99,40)]): raised ValueError all the input arrays must have same number of dimensions
+```
+
+* (a) add the `min_trials` guard to `confound.load_window()`, mirroring
+  dataset.py, and re-run
+* (b) compute Omar's three windows in a throwaway script and put the numbers in
+  the summary
+* (c) ship Harshith's table, state plainly that Omar's does not run, and leave
+  confound.py alone
+
+**Chose (c), and flagged it.** confound.py is a neighbouring module; CLAUDE.md
+makes "Do not refactor neighbouring modules" a hard rule and Task 8 names only
+classical.py and train_classical.py. (b) is worse than (c): it would put
+figures in results/classical_summary.md that `python -m emg_pipeline.confound
+omar` does not produce, in a project whose audit trail is its main asset.
+
+Task 8's acceptance line asks for "both tables and confound rows" — the two
+per-subject sweep tables are both there, and the confound rows are there for
+Harshith. So this does not block the checklist, and it does not block Tasks 9
+and 10, which is why the batch continued rather than halting.
+
+The fix is one line in `load_window()`, next to the existing `if lab not in
+recs: continue`:
+
+```python
+if len(mk) < 50:            # same guard dataset.build_subject() applies
+    continue
+```
+
+It cannot change Harshith's numbers — all ten of his sessions clear it. Say the
+word and it goes in as its own commit, with the Omar confound table appended to
+the summary.
