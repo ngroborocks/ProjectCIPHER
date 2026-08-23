@@ -222,3 +222,49 @@ single cell. It did exactly that during this gate. The sweep was re-run to
 restore it, and later gate anchors set `CIPHER_RESULTS` to a scratch directory
 — which config.py already supports — so a gate check cannot destroy a
 deliverable. No source change.
+
+## Task 10 — train_deep.py
+
+### Q10.1 The ablation runs 3 seeds; the headline runs 5. What is the baseline row?
+Comparing a 3-seed variant against the 5-seed headline number confounds the
+change under test with the seed count.
+
+* (a) compare each variant against the 5-seed headline, 75.5 ± 4.7 %
+* (b) run the unmodified configuration at 3 seeds as well, and compare against
+  that
+
+**Chose (b).** One extra run, ~90 s of GPU, and every row of the ablation table
+then differs from its baseline in exactly one thing. The 5-seed headline is
+still reported separately as the configuration of record. The table labels
+which is which.
+
+### Q10.2 Where do the ablation JSONs go?
+`train_deep.py` wrote `cnn_lstm_<subject>_<mode>.json` unconditionally, so any
+ablation would overwrite the headline run the acceptance line asks for. (The
+same footgun cost a re-run in Task 9 — see Q9.4.)
+
+* (a) redirect ablation runs with `CIPHER_RESULTS` to a scratch directory
+* (b) add a `--tag` argument that suffixes the filename
+
+**Chose (b).** (a) needs no code but throws the ablation JSONs away, and they
+are the evidence behind the table. `--tag` defaults to empty, so the two
+commands the task specifies write exactly `cnn_lstm_harshith_blocked.json` and
+`cnn_lstm_omar_blocked.json` as before, and each variant lands beside them
+under its own name. train_deep.py is this task's module, so the argument is
+in scope.
+
+### Q10.3 The epoch-window ablation and the temporary config.py edit
+Task 10 explicitly sanctions changing `EPOCH`, rebuilding into `cache_burst/`,
+and restoring. The question was only how long config.py stays modified.
+
+* (a) edit, build, run the ablation, then restore
+* (b) edit, build, restore immediately, then run the ablation against
+  `cache_burst/` with config.py already back to (0.0, 1.5)
+
+**Chose (b).** Nothing downstream of the cache reads `C.EPOCH`: train_deep
+takes the epoch length from `X.shape[2]`, and `CNNLSTM` is length-agnostic. So
+config.py was modified only for the duration of one `build_cache` call, and
+`CIPHER_CACHE` — which config.py already honours — selects the cache at run
+time. The burst cache holds the same 994 trials, 200 sealed, at
+(994, 8, 250). Restoration verified two ways: `C.EPOCH == (0.0, 1.5)` and an
+empty `git diff` on config.py.
