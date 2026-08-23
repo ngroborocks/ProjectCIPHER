@@ -8,6 +8,16 @@ Outputs cache/<subject>.npz with
     split    (N,)        'train'|'test'   last TEST_FRAC of each session = test
     meta     json string           per-session provenance (markers source, QC counts)
 
+QC is audited, not just applied. X holds only the trials that survived, but the
+pre-QC picture is kept alongside it, over EVERY epoched trial of every session
+that made it into X (dropped ones included), in epoch order:
+    qc_keep    (M,) bool   True = this trial is in X
+    qc_reason  (M,) str    'ok' | 'amplitude' | 'flat' | 'imi' | 'packet'
+    qc_session (M,) int64  session id, same numbering as `session`
+    qc_order   (M,) int64  epoch index within its session, pre-QC
+So X[k] is qc row `np.flatnonzero(qc_keep)[k]`, and scripts/plot_dropped.py can
+re-cut any rejected trial from the raw CSV and show what was thrown away.
+
 Normalisation is NOT done here; it happens inside each CV fold using
 training-fold statistics (see normalize()).
 """
@@ -44,6 +54,7 @@ def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
     root = C.DATA_ROOT / C.SUBJECTS[name]
     recs = discover(root)
     X, y, sess, order, meta = [], [], [], [], {}
+    qc_keep, qc_reason, qc_sess, qc_order = [], [], [], []
     for sid, lab in enumerate(C.CLASSES):
         if lab not in recs:
             print(f"  {lab:6}: no usable file"); continue
@@ -57,10 +68,12 @@ def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
             print(f"  {lab:6}: markers {minfo['source']} ({len(markers)}), skipping"); continue
         xf = emg_filter(rec.signals)
         ep, kept = cut(xf, markers)
-        keep, reasons = trial_mask(ep, kept, xf, rec.packet_drop_idx)   # hardware counter, not host timestamps
+        keep, reasons, reason = trial_mask(ep, kept, xf, rec.packet_drop_idx)   # hardware counter, not host timestamps
         ep = ep[keep]
         if len(ep) < min_trials:
             print(f"  {lab:6}: only {len(ep)} trials after QC, skipping"); continue
+        qc_keep.append(keep); qc_reason.append(reason)
+        qc_sess.append(np.full(len(keep), sid)); qc_order.append(np.arange(len(keep)))
         X.append(ep); y += [C.CLASS_IDX[lab]] * len(ep)
         sess += [sid] * len(ep); order += list(range(len(ep)))
         meta[lab] = {"file": str(rec.path.relative_to(root)), "markers": minfo,
@@ -68,6 +81,9 @@ def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
                      "notes": rec.notes}
         print(f"  {lab:6}: {len(ep):3d} trials  markers={minfo['source']:13}  qc={reasons}")
     X = np.concatenate(X); y = np.array(y); sess = np.array(sess); order = np.array(order)
+    qc_keep = np.concatenate(qc_keep); qc_reason = np.concatenate(qc_reason)
+    qc_sess = np.concatenate(qc_sess); qc_order = np.concatenate(qc_order)
+    assert int(qc_keep.sum()) == len(y), "qc_keep disagrees with the trials in X"
     split = np.full(len(y), "train", dtype=object)
     for s in np.unique(sess):
         idx = np.flatnonzero(sess == s)
@@ -75,7 +91,9 @@ def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
         split[idx[-n_test:]] = "test"           # LAST block in time is sealed
     out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out_dir / f"{name}.npz", X=X, y=y, session=sess,
-                        order=order, split=split.astype(str), meta=json.dumps(meta))
+                        order=order, split=split.astype(str), meta=json.dumps(meta),
+                        qc_keep=qc_keep, qc_reason=qc_reason.astype(str),
+                        qc_session=qc_sess, qc_order=qc_order)
     print(f"  saved {out_dir / (name + '.npz')}  X={X.shape}  test={int((split=='test').sum())}")
     return X, y, sess, order, split, meta
 

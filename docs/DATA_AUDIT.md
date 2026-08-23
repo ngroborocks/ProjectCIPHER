@@ -8,7 +8,7 @@ Pipeline reads **original** Harshith files (`Harshith_Recording/`) and the
 |---|---|---|---|
 | Zero, One, Six, Seven, Eight, Nine | 99–100 recorded | used as-is | Eight IMI 4.92–5.00 (one early press) |
 | **Two, Three, Four, Five** | **0** | grid reconstructed from EMG envelope | the hand-edited grid (start=150) was wrong by +0.51 s for Four and +0.24 s for Five; Two/Three were within 50 ms |
-QC dropped 9 trials total (amplitude). No packet drops. DC offsets −45…+15 mV (fine). 60 Hz is 7–20× the EMG band on the raw signal — a recording-environment problem; notches handle it for now.
+QC dropped **6** trials total, all amplitude (Zero 2, Two 2, Seven 1, Eight 1); no flat channel, no double press, no packet drops. (This line read "9 trials" until 23 Aug 2026. That figure never matched the committed pipeline: re-running the *original* `qc.trial_mask` from commit `bbfcb10` over these epochs gives 6, and so does the pre-Task-4 marker grid (`CUE_PERIOD_S = 5.0`, old `marker_repair`) — 1000 epochs, 6 dropped, 994 kept in every combination. The 994 kept count, which is the invariant that matters, was always right.) Every dropped trial is now recorded in the cache as `qc_reason` and plotted by `python scripts/plot_dropped.py` into `results/qc/<subject>_<class>_<trial>.png`. DC offsets −45…+15 mV (fine). 60 Hz is 7–20× the EMG band on the raw signal — a recording-environment problem; notches handle it for now.
 
 Marker reconstruction accuracy, validated on the six sessions with real markers
 (`tests/test_marker_repair.py`, `python scripts/audit_data.py --force`): **mean
