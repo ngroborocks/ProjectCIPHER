@@ -49,7 +49,7 @@ trying to read.
 **The numbers on disk.** The OpenBCI Cyton digitizes each channel 250 times a
 second and BrainFlow writes a tab-separated CSV: column 0 is a packet counter
 (0–255, wrapping), columns 1–8 are the microvolt values, column 22 is a
-timestamp, column 23 is the cue marker. One 500-second session ≈ 126,000 rows.
+timestamp, column 23 is the cue marker. One 500-second session ≈ 125,000 rows.
 
 ---
 
@@ -228,7 +228,8 @@ mirror the physiology:
   channels simultaneously. Layer 1's 32 filters learn things like "burst
   starting on the jaw channels" or "50–80 Hz activity on the lip channels" —
   a learned filter bank. Pooling steps compress 375 time steps to 93, each
-  now a 64-number description of ~43 ms of muscle activity.
+  now a 64-number description of a 72 ms window of muscle activity
+  (the conv stack's receptive field), one every 16 ms.
 - **BiLSTM:** reads that 93-step sequence in both directions, tracking how
   the activation pattern *unfolds* — lips-then-jaw vs jaw-then-lips is the
   difference between digits. Its outputs are averaged into one 128-number
@@ -284,7 +285,7 @@ which is what Task 12 is waiting for.
 
 ---
 
-## 12. The tests — what 57 green checkmarks actually guarantee
+## 12. The tests — what 63 green checkmarks actually guarantee
 
 `tests/` pins, among other things: the filter attenuations and zero-phase
 property; fragment/zero-row/packet-wrap handling; marker reconstruction error
@@ -292,8 +293,11 @@ against ground truth; QC behavior on synthetic artifacts; that the sealed
 split is the temporal tail of every session; that CV structurally cannot see
 it; that normalization stats don't move; that vectorized features equal their
 reference implementations to 1e-6; and the deep model's shapes, parameter
-count, and EEG-input readiness. `pytest` in the repo root re-proves all of it
-in ~30 s.
+count, and EEG-input readiness; and, since Task 13, that the recorder's cue
+list is balanced and never repeats three times, its jitter stays inside
+period ± jitter, and its sidecar labels round-trip against the markers the
+board actually received. `pytest` in the repo root re-proves all of it in
+well under a minute.
 
 ---
 
