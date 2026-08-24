@@ -47,11 +47,22 @@ channel, not this field, is the anchor epoching uses. Note also that
 sit a constant offset below these values; the end-of-session cross-check
 reports that offset and the residual scatter around it.
 
+Presentation (Task 14): the interactive session runs in a fullscreen tkinter
+window (stdlib, no new dependency) — huge centred cue text for `config.CUE_ON_S`
+seconds, then a fixation cross for the rest of the interval; a top progress bar,
+a live per-channel contact monitor, and a pre-cue contact-gate screen with a
+"start anyway" override. Everything below the display is unchanged: the same
+`BoardIO`, marker codes, sidecar, cross-check, and cue loop that the headless
+tests drive with `FakeBoard`/`ScriptedKeys`/`VirtualClock`. `--no-gui` falls
+back to the in-place terminal UI (used on headless machines and in `--selftest`).
+
 Usage:
 
-    python scripts/recorder.py                 # interactive session
+    python scripts/recorder.py                 # interactive fullscreen GUI session
+    python scripts/recorder.py --no-gui        # legacy in-place terminal UI
     python scripts/recorder.py --selftest      # 30 s FakeBoard run, no hardware
     python scripts/recorder.py --selftest --fast   # same on a virtual clock
+    python scripts/recorder.py --selftest --gui    # preview the GUI on FakeBoard
 """
 from __future__ import annotations
 
@@ -89,6 +100,26 @@ NEAR_RAIL_MEAN_UV = 50_000.0  # ... above this = warn (Omar Three sat at 57 mV)
 MAX_RUN           = 2         # no class may appear more than twice in a row
 PLAN_ATTEMPTS     = 200       # random cue-list draws before the greedy fallback
 RECORDER_VERSION  = 1
+
+# Second preset offered by the startup dialog (the first is C.CLASSES, digits).
+# This is the 10-word vocabulary from docs/ELECTRODE_PLACEMENT.md -- an operator
+# preset, NOT the pipeline's label set (that stays C.CLASSES in config). It sits
+# here beside the other operator defaults because this task may touch only
+# recorder.py / tests, and because nothing in emg_pipeline/ reads it.
+WORD_SET = ["eat", "yes", "no", "stop", "help", "food", "pain", "left", "time", "wash"]
+SETNAME_DIGITS, SETNAME_WORDS, SETNAME_CUSTOM = "digits", "words", "custom"
+
+# ---- GUI presentation (fullscreen tkinter cueing) ------------------------
+# Pure presentation, same category as the timings above: these size and colour
+# the window and nothing in emg_pipeline/ or the recording reads them. The one
+# cueing timing that IS part of the protocol -- how long the word stays up --
+# lives in config as C.CUE_ON_S, not here.
+GUI_MIN_FONT_PX   = 48        # floor for the huge cue text (very small screens)
+GUI_CUE_REF_CHARS = 5         # a 5-char cue should fill ~half the screen width
+GUI_CHAR_FRAC     = 0.6       # bold glyph advance width as a fraction of font px
+GUI_CROSS_FRAC    = 0.045     # fixation-cross half-length as a fraction of height
+GUI_TOAST_S       = 1.8       # how long an [x]/pause/resume toast stays up
+GUI_BAR_CAP_UV    = 50.0      # contact-gate bar reaches full width at this std
 
 # ---- marker codes (from config; never hard-coded here) -------------------
 CUE_BASE    = C.MARKER_CODES["CUE_BASE"]
@@ -625,6 +656,367 @@ class NullDisplay(Display):
 
 
 # =========================================================================
+# fullscreen GUI (tkinter, stdlib) — presentation only
+# =========================================================================
+# The GUI is a drop-in for Display: Session only ever calls start()/update()/
+# stop()/message(), and run_session() additionally calls contact_gate() when the
+# display offers one. It creates no board, marker, or sidecar state of its own.
+# tkinter is imported lazily so importing this module (and the headless tests)
+# never needs a display server.
+
+def cue_font_px(screen_w, screen_h, ref_chars=GUI_CUE_REF_CHARS,
+                char_frac=GUI_CHAR_FRAC):
+    """Pixel font size for the huge cue text.
+
+    Sized so a `ref_chars`-character cue fills about half the screen width
+    (advance width ~= char_frac * font px for a bold sans), capped so the glyph
+    still fits vertically, floored so tiny screens stay legible. Pure and
+    display-free, so it is unit-tested without opening a window.
+    """
+    by_width = int((screen_w * 0.5) / max(1.0, ref_chars * char_frac))
+    by_height = int(screen_h * 0.6)
+    return max(GUI_MIN_FONT_PX, min(by_width, by_height))
+
+
+def contact_problems(stds, means):
+    """Flat/railed failures for the GUI gate — same rule as contact_check().
+
+    Near-rail is only a warning there, so it is not a problem here either; a
+    channel passes iff it is neither flat nor railed.
+    """
+    problems = []
+    for ch in range(len(stds)):
+        if stds[ch] < C.QC_FLAT_UV:
+            problems.append(f"ch{ch + 1} flat: std {stds[ch]:.2f} uV < {C.QC_FLAT_UV}")
+        elif abs(means[ch]) > RAIL_MEAN_UV:
+            problems.append(f"ch{ch + 1} railed: DC {means[ch] / 1000:.0f} mV")
+    return problems
+
+
+def channel_passes(std, mean):
+    """True when a single channel is neither flat nor railed."""
+    return std >= C.QC_FLAT_UV and abs(mean) <= RAIL_MEAN_UV
+
+
+class GuiKeys:
+    """Key source fed by tkinter key bindings; drains like KeyReader/ScriptedKeys.
+
+    Bindings on the window push single chars in here; Session.run() pops them
+    through get(). Having no on_cue_done() keeps Session's scripted-keys hook
+    dormant, exactly like the real KeyReader.
+    """
+
+    def __init__(self):
+        from collections import deque
+        self._buf = deque()
+
+    def push(self, key):
+        if key:
+            self._buf.append(str(key).lower())
+
+    def get(self):
+        return self._buf.popleft() if self._buf else None
+
+    def close(self):
+        pass
+
+
+class TkDisplay:
+    """Fullscreen tkinter cueing UI with Display's start/update/stop/message
+    surface, plus contact_gate() for the pre-cue screen. Presentation only."""
+
+    def __init__(self, keys=None, fullscreen=True, cursor_hide=True):
+        import tkinter as tk
+        from tkinter import font as tkfont
+        self._tk = tk
+        self.keys = keys if keys is not None else GuiKeys()
+        self.cursor_hide = cursor_hide
+        self._closed = False
+        self._toast_until = 0.0
+        self.root = tk.Tk()
+        self.root.title("ProjectCIPHER recorder")
+        self.root.configure(bg="black")
+        if fullscreen:
+            try:
+                self.root.attributes("-fullscreen", True)
+            except Exception:
+                pass
+        self.W = int(self.root.winfo_screenwidth())
+        self.H = int(self.root.winfo_screenheight())
+        self.canvas = tk.Canvas(self.root, bg="black", highlightthickness=0,
+                                width=self.W, height=self.H)
+        self.canvas.pack(fill="both", expand=True)
+        px = cue_font_px(self.W, self.H)
+        self.cue_font = tkfont.Font(family="Helvetica", size=-px, weight="bold")
+        self.big_font = tkfont.Font(family="Helvetica",
+                                    size=-max(GUI_MIN_FONT_PX, px // 3),
+                                    weight="bold")
+        self.small_font = tkfont.Font(family="Helvetica", size=-max(14, self.H // 55))
+        self.mono_font = tkfont.Font(family="Courier", size=-max(12, self.H // 70))
+        self._build_items()
+        self._bind_keys()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.withdraw()
+
+    # -- construction ------------------------------------------------------
+    def _build_items(self):
+        c, W, H = self.canvas, self.W, self.H
+        m = int(H * 0.02)
+        self.bar_x0, self.bar_x1 = m, W - m
+        self.bar_y0, self.bar_y1 = m, m + int(H * 0.012)
+        c.create_rectangle(self.bar_x0, self.bar_y0, self.bar_x1, self.bar_y1,
+                           outline="#333", fill="#1a1a1a")
+        self.i_bar_fg = c.create_rectangle(self.bar_x0, self.bar_y0, self.bar_x0,
+                                           self.bar_y1, outline="", fill="#3aa76d")
+        self.i_top = c.create_text(W // 2, self.bar_y1 + int(H * 0.02), text="",
+                                   fill="#9a9a9a", font=self.small_font)
+        self.cx, self.cy = W // 2, H // 2
+        self.i_word = c.create_text(self.cx, self.cy, text="", fill="white",
+                                    font=self.cue_font)
+        cs = int(H * GUI_CROSS_FRAC)
+        cw = max(2, H // 300)
+        self.i_cross_h = c.create_line(self.cx - cs, self.cy, self.cx + cs, self.cy,
+                                       fill="#666", width=cw)
+        self.i_cross_v = c.create_line(self.cx, self.cy - cs, self.cx, self.cy + cs,
+                                       fill="#666", width=cw)
+        self.i_bottom = c.create_text(W // 2, H - int(H * 0.03), text="",
+                                      fill="#7a7a7a", font=self.mono_font)
+        self.i_toast = c.create_text(W // 2, int(H * 0.72), text="",
+                                     fill="#ffd24d", font=self.small_font)
+        for it in (self.i_cross_h, self.i_cross_v, self.i_toast):
+            self._hide(it)
+
+    def _bind_keys(self):
+        for k in ("p", "r", "x", "q", "y"):
+            self.root.bind(f"<KeyPress-{k}>", lambda e, kk=k: self.keys.push(kk))
+            self.root.bind(f"<KeyPress-{k.upper()}>", lambda e, kk=k: self.keys.push(kk))
+        # Escape is the clean [q] path: first press asks to confirm, second quits.
+        self.root.bind("<Escape>", lambda e: self.keys.push("q"))
+        self.root.focus_set()
+
+    # -- small helpers -----------------------------------------------------
+    def _show(self, item):
+        self.canvas.itemconfigure(item, state="normal")
+
+    def _hide(self, item):
+        self.canvas.itemconfigure(item, state="hidden")
+
+    def _pump(self):
+        try:
+            self.root.update_idletasks()
+            self.root.update()
+        except Exception:
+            self._closed = True
+
+    def _on_close(self):
+        self._closed = True
+        self.keys.push("q")
+
+    def _reveal(self, cursor):
+        self.root.deiconify()
+        self.root.lift()
+        try:
+            self.root.focus_force()
+            self.root.configure(cursor=cursor)
+        except Exception:
+            pass
+
+    # -- Display surface ---------------------------------------------------
+    def start(self):
+        self._reveal("none" if self.cursor_hide else "")
+        self._pump()
+
+    def update(self, state):
+        c = self.canvas
+        frac = max(0.0, min(1.0, float(state.get("frac", 0.0) or 0.0)))
+        c.coords(self.i_bar_fg, self.bar_x0, self.bar_y0,
+                 self.bar_x0 + int((self.bar_x1 - self.bar_x0) * frac), self.bar_y1)
+        c.itemconfigure(self.i_top,
+                        text=f"{100 * frac:4.1f}%   {state.get('done', 0)}/"
+                             f"{state.get('total', 0)} cues   "
+                             f"elapsed {fmt_hms(state.get('elapsed_s', 0))}   "
+                             f"remaining {fmt_hms(state.get('eta_s', 0))}")
+        mode = state.get("mode", "READY")
+        if state.get("confirm_quit"):
+            self._center("Quit?  q / Esc again to confirm", "#ff6", self.big_font)
+        elif mode == "PAUSED":
+            self._center("PAUSED", "#ffb84d", self.cue_font)
+        elif mode == "CUE":
+            self._center(str(state.get("word", "")), "white", self.cue_font)
+        elif mode == "READY":
+            self._center("READY", "#8fdc8f", self.big_font)
+        else:  # REST — hide the word, show the fixation cross
+            self._hide(self.i_word)
+            self._show(self.i_cross_h)
+            self._show(self.i_cross_v)
+        stds = state.get("stds")
+        if stds:
+            txt = "   ".join(f"ch{i + 1}:{s:5.1f}" for i, s in enumerate(stds))
+        else:
+            txt = "contact: (no data yet)"
+        c.itemconfigure(self.i_bottom, text=txt)
+        if time.monotonic() > self._toast_until:
+            self._hide(self.i_toast)
+        self._pump()
+
+    def _center(self, text, fill, font):
+        self._hide(self.i_cross_h)
+        self._hide(self.i_cross_v)
+        self.canvas.itemconfigure(self.i_word, text=text, fill=fill, font=font)
+        self._show(self.i_word)
+
+    def message(self, text):
+        self.canvas.itemconfigure(self.i_toast, text=text)
+        self._show(self.i_toast)
+        self._toast_until = time.monotonic() + GUI_TOAST_S
+        self._pump()
+
+    def stop(self):
+        # Soft: the cue loop is over, but the window stays up so the caller can
+        # show the end screen. Real teardown is close().
+        self._pump()
+
+    def close(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        self._closed = True
+
+    def end_screen(self, outdir, csv_path, sidecar_path, ok, warn=None,
+                   sleep=time.sleep):
+        """Final screen: the output path, prominent. Blocks until a key/click."""
+        c, W, H = self.canvas, self.W, self.H
+        self._reveal("")                         # cursor back for reading/closing
+        for it in (self.i_word, self.i_cross_h, self.i_cross_v):
+            self._hide(it)
+        title = "Session saved" if ok else "Session complete - CROSS-CHECK FAILED"
+        c.create_text(W // 2, int(H * 0.22), text=title,
+                      fill=("#8fdc8f" if ok else "#ff6"), font=self.big_font)
+        lines = [("saved to", "#9a9a9a", self.small_font),
+                 (str(outdir), "#ffffff", self.mono_font),
+                 (f"csv:     {Path(csv_path).name}", "#9a9a9a", self.mono_font),
+                 (f"sidecar: {Path(sidecar_path).name}", "#9a9a9a", self.mono_font)]
+        if warn:
+            lines.append(("WARNING: " + warn, "#ffb84d", self.small_font))
+        lines.append(("press any key or click to close", "#666", self.small_font))
+        y = int(H * 0.40)
+        for i, (text, fill, fnt) in enumerate(lines):
+            c.create_text(W // 2, y + i * int(H * 0.055), text=text, fill=fill,
+                          font=fnt, width=int(W * 0.92))
+        self._pump()
+        done = {"v": False}
+        self.root.bind("<Key>", lambda e: done.__setitem__("v", True))
+        self.root.bind("<Button>", lambda e: done.__setitem__("v", True))
+        while not self._closed and not done["v"]:
+            self._pump()
+            sleep(POLL_S)
+
+    # -- pre-cue contact gate ---------------------------------------------
+    def contact_gate(self, board, sleep=time.sleep, out=print,
+                     seconds=CONTACT_CHECK_S):
+        """Live per-channel bars; Start enables only when all 8 pass.
+
+        Returns (proceed, overridden, problems). `proceed` is False only if the
+        operator closed the window; `overridden` is True when they used the
+        visible "start anyway" button while channels were still failing, which
+        run_session logs into the sidecar notes.
+        """
+        tk = self._tk
+        c, W, H = self.canvas, self.W, self.H
+        self._reveal("")                         # cursor visible: there are buttons
+        flags = {"start": False, "override": False, "ok": False}
+
+        def _start():
+            if flags["ok"]:
+                flags["start"] = True
+
+        def _override():
+            flags["override"] = True
+
+        items = [
+            c.create_text(W // 2, int(H * 0.10), text="Electrode contact check",
+                          fill="white", font=self.big_font),
+            c.create_text(W // 2, int(H * 0.16), fill="#9a9a9a", font=self.small_font,
+                          text="every channel must pass (not flat, not railed) "
+                               "before Start enables"),
+        ]
+        top, rowh = int(H * 0.26), int(H * 0.058)
+        barx, barw = int(W * 0.30), int(W * 0.46)
+        rows = []
+        for ch in range(C.N_CH):
+            y = top + ch * rowh
+            c.create_text(barx - int(W * 0.015), y, text=f"ch{ch + 1}", anchor="e",
+                          fill="#cccccc", font=self.small_font)
+            bg = c.create_rectangle(barx, y - rowh * 0.30, barx + barw,
+                                    y + rowh * 0.30, outline="#444", fill="#111")
+            fg = c.create_rectangle(barx, y - rowh * 0.30, barx,
+                                    y + rowh * 0.30, outline="", fill="#a33")
+            val = c.create_text(barx + barw + int(W * 0.02), y, anchor="w",
+                                text="", fill="#cccccc", font=self.small_font)
+            items += [bg, fg, val]
+            rows.append((fg, val, y, rowh))
+        btn_start = tk.Button(self.root, text="Start", width=14, state="disabled",
+                              command=_start, font=self.small_font)
+        btn_over = tk.Button(self.root, text="Start anyway (override)", width=24,
+                             fg="#a33", command=_override, font=self.small_font)
+        items.append(c.create_window(int(W * 0.40), int(H * 0.88), window=btn_start))
+        items.append(c.create_window(int(W * 0.60), int(H * 0.88), window=btn_over))
+
+        n_win = int(seconds * C.SR)
+        proceed = overridden = False
+        problems = []
+        while not self._closed:
+            try:
+                d = np.asarray(board.current_data(n_win), dtype=float)
+            except Exception:
+                d = np.zeros((C.N_COLS, 0))
+            have = bool(d.size)
+            if have:
+                emg = d[C.EMG_COLS]
+                stds, means = emg.std(axis=1), emg.mean(axis=1)
+            else:
+                stds = means = np.zeros(C.N_CH)
+            problems = contact_problems(stds, means) if have else ["no data flowing"]
+            flags["ok"] = have and not problems
+            for ch, (fg, val, y, rh) in enumerate(rows):
+                ok = have and channel_passes(stds[ch], means[ch])
+                frac = min(1.0, stds[ch] / GUI_BAR_CAP_UV) if have else 0.0
+                c.coords(fg, barx, y - rh * 0.30, barx + barw * frac, y + rh * 0.30)
+                c.itemconfigure(fg, fill=("#3aa76d" if ok else "#a33"))
+                c.itemconfigure(val, text=(f"{stds[ch]:6.1f} uV   {means[ch] / 1000:+5.1f} mV"
+                                           if have else "no data"))
+            btn_start.configure(state=("normal" if flags["ok"] else "disabled"))
+            self._pump()
+            if flags["start"]:
+                proceed, overridden = True, False
+                break
+            if flags["override"]:
+                proceed, overridden = True, True
+                break
+            sleep(POLL_S)
+
+        for w in (btn_start, btn_over):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        for it in items:
+            try:
+                c.delete(it)
+            except Exception:
+                pass
+        if self.cursor_hide:
+            try:
+                self.root.configure(cursor="none")
+            except Exception:
+                pass
+        if self._closed:
+            return False, False, problems
+        return proceed, overridden, problems
+
+
+# =========================================================================
 # sidecar
 # =========================================================================
 class Sidecar:
@@ -738,6 +1130,7 @@ class Session:
         self.pending_ignore = set()     # future cue indices to void
         self.ignore_reasons = {}        # cue index -> reason
         self.first_cue_t = None
+        self.last_cue_t = None          # clock() when the last cue text appeared
         self.pause_total = 0.0
         self._pause_started = None
         self._stds = None
@@ -783,23 +1176,40 @@ class Session:
         done, total = self.issued, self.plan.n_cues
         frac = done / total if total else 1.0
         bar = "#" * int(round(20 * frac)) + "-" * (20 - int(round(20 * frac)))
+        now = self.clock()
+        # The word appears WITH its marker, never before it (showing the next cue
+        # early would let the subject articulate ahead of the anchor timestamp),
+        # and it clears after C.CUE_ON_S so the rest window shows only a cross.
+        if done == 0:
+            mode, word = "READY", "READY"
+        elif self.paused:
+            mode, word = "PAUSED", "PAUSED"
+        elif self.last_cue_t is not None and (now - self.last_cue_t) < C.CUE_ON_S:
+            mode, word = "CUE", self.plan.cues[done - 1]
+        else:
+            mode, word = "REST", ""
         if self.paused:
             status = "*** PAUSED ***   [r] resume"
         elif self.confirm_quit:
             status = "quit? press [q] again to confirm, any other key to continue"
         else:
-            status = f"next cue in {max(0.0, next_due - self.clock()):4.1f} s"
-        elapsed = 0.0 if self.first_cue_t is None else self.clock() - self.first_cue_t
+            status = f"next cue in {max(0.0, next_due - now):4.1f} s"
+        elapsed = 0.0 if self.first_cue_t is None else now - self.first_cue_t
+        eta = self._eta_s(next_due)
         std = ("  ".join(f"{s:6.1f}" for s in self._stds)
                if self._stds is not None else "(no data)")
         return {
-            # the word appears WITH its marker, never before it: showing
-            # the next cue early would let the subject articulate ahead of
-            # the timestamp everything downstream is anchored to.
-            "word": self.plan.cues[done - 1] if done else "READY",
+            "word": word,
+            "mode": mode,
+            "paused": self.paused,
+            "confirm_quit": self.confirm_quit,
             "status": status,
             "progress": (f"[{bar}] {100 * frac:5.1f}%   {done}/{total} cues   "
-                         f"elapsed {fmt_hms(elapsed)}   eta {fmt_hms(self._eta_s(next_due))}"),
+                         f"elapsed {fmt_hms(elapsed)}   eta {fmt_hms(eta)}"),
+            # raw values so a GUI can draw its own bar / bottom monitor
+            "done": done, "total": total, "frac": frac,
+            "elapsed_s": elapsed, "eta_s": eta,
+            "stds": None if self._stds is None else [float(s) for s in self._stds],
             "contact": f"ch std uV:  {std}",
             "keys": "[p] pause   [r] resume   [x] ignore   [q] quit",
             "notes": self.log[-3:],
@@ -896,8 +1306,9 @@ class Session:
                 self.pending_ignore.discard(i)
                 self.sidecar.data["pending_ignored"] = sorted(self.pending_ignore)
                 self.issued += 1
+                self.last_cue_t = self.clock()          # word is now on screen
                 if self.first_cue_t is None:
-                    self.first_cue_t = self.clock()
+                    self.first_cue_t = self.last_cue_t
                 next_due = self.clock() + self._interval_before(self.issued)
                 if hasattr(self.keys, "on_cue_done"):
                     self.keys.on_cue_done(i)
@@ -1087,12 +1498,9 @@ def interview(args, input_fn=input, out=print):
         out(f"  serial ports found: {', '.join(found) if found else '(none)'}")
         port = ask("Serial port", default_port or None, str, input_fn=input_fn)
 
-    day = datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d")
-    default_out = Path(args.outdir) if args.outdir else \
-        Path(C.DATA_ROOT) / f"{subject}_interleaved" / day
-    outdir = Path(ask("Output directory", str(default_out), str, input_fn=input_fn))
+    # Output directory is built automatically (make_session_dir), never prompted.
     return dict(subject=subject, classes=classes, reps=reps, period=period,
-                jitter=jitter, port=port, outdir=outdir)
+                jitter=jitter, port=port, setname=setname_for(classes))
 
 
 def confirm_start(plan, outdir, input_fn=input, out=print):
@@ -1110,6 +1518,219 @@ def confirm_start(plan, outdir, input_fn=input, out=print):
     out("  first 8 cues: " + " ".join(plan.cues[:8]) + (" ..." if plan.n_cues > 8 else ""))
     out("")
     return input_fn('  type "start" to begin (anything else aborts): ').strip().lower() == "start"
+
+
+# =========================================================================
+# startup dialog (GUI) + automatic session paths
+# =========================================================================
+def parse_classes(text):
+    """Comma-separated text -> list of non-empty class names."""
+    return [w.strip() for w in str(text).split(",") if w.strip()]
+
+
+def wordset_preset(wordset):
+    """Comma-joined default class text for a radio choice ('digits' | 'words')."""
+    return ",".join(C.CLASSES if wordset == "digits" else WORD_SET)
+
+
+def setname_for(classes):
+    """Folder tag for a class list: the two presets keep their names, any edit
+    is 'custom' (so labels never silently depend on which preset was touched)."""
+    classes = list(classes)
+    if classes == list(C.CLASSES):
+        return SETNAME_DIGITS
+    if classes == WORD_SET:
+        return SETNAME_WORDS
+    return SETNAME_CUSTOM
+
+
+class DialogState:
+    """Headless model of the startup dialog.
+
+    Holds the field values, derives the class list / setname from the radio +
+    editable box, and decides whether OK may proceed. The tk dialog is a thin
+    shell over this, so validation is unit-tested with no display server.
+    """
+
+    def __init__(self, subject="", wordset="digits", reps=DEFAULT_REPS):
+        self.subject = subject
+        self.wordset = wordset
+        self.words = wordset_preset(wordset)
+        self.reps = reps
+
+    def choose(self, wordset):
+        """Radio selection: refill the editable box from that preset."""
+        self.wordset = wordset
+        self.words = wordset_preset(wordset)
+
+    def classes(self):
+        return parse_classes(self.words)
+
+    def setname(self):
+        return setname_for(self.classes())
+
+    def can_proceed(self):
+        """OK is enabled only for a non-empty subject and a valid class list."""
+        cls = self.classes()
+        return bool(self.subject.strip()) and len(cls) >= 1 and len(cls) == len(set(cls))
+
+    def resolve(self):
+        """cfg dict (subject, classes, reps, setname), or ValueError."""
+        subject = self.subject.strip()
+        if not subject:
+            raise ValueError("subject name is required")
+        cls = self.classes()
+        if not cls:
+            raise ValueError("at least one class is required")
+        if len(cls) != len(set(cls)):
+            raise ValueError(f"duplicate class in {cls}")
+        return dict(subject=subject, classes=cls, reps=int(self.reps),
+                    setname=self.setname())
+
+
+def gui_interview(args, root=None):
+    """Small tk dialog shown before fullscreen: subject, word-set radios + an
+    editable box, reps spinbox. Returns a cfg dict or None if cancelled. Period,
+    jitter and port are silent defaults; the confirm step is the contact gate."""
+    import tkinter as tk
+    owns = root is None
+    root = root or tk.Tk()
+    root.title("ProjectCIPHER - new session")
+    try:
+        root.configure(bg="#111")
+    except Exception:
+        pass
+    st = DialogState(subject=(args.subject or ""), reps=(args.reps or DEFAULT_REPS))
+    if args.classes:                      # --classes seeds the editable box
+        st.words = args.classes
+    _, warn = data_root_or_fallback()
+    result = {"cfg": None}
+
+    lab = dict(bg="#111", fg="#dddddd")
+    subject_var = tk.StringVar(value=st.subject)
+    wordset_var = tk.StringVar(value="digits")
+    words_var = tk.StringVar(value=st.words)
+    reps_var = tk.StringVar(value=str(st.reps))
+    err_var = tk.StringVar(value="")
+
+    tk.Label(root, text="Subject name", **lab).grid(row=0, column=0, sticky="w",
+                                                    padx=10, pady=(12, 2))
+    e_sub = tk.Entry(root, textvariable=subject_var, width=34)
+    e_sub.grid(row=0, column=1, sticky="w", padx=10, pady=(12, 2))
+    tk.Label(root, text="Word set", **lab).grid(row=1, column=0, sticky="nw",
+                                                padx=10, pady=2)
+    radios = tk.Frame(root, bg="#111")
+    radios.grid(row=1, column=1, sticky="w")
+    for value, text in (("digits", "Digits 0-9"),
+                        ("words", "Words: " + ",".join(WORD_SET))):
+        tk.Radiobutton(radios, text=text, value=value, variable=wordset_var,
+                       bg="#111", fg="#dddddd", selectcolor="#333",
+                       activebackground="#111", activeforeground="#fff",
+                       command=lambda: _on_radio()).pack(anchor="w")
+    tk.Label(root, text="(edit to customise)", **lab).grid(row=2, column=0,
+                                                           sticky="w", padx=10)
+    tk.Entry(root, textvariable=words_var, width=52).grid(row=2, column=1,
+                                                          sticky="w", padx=10, pady=2)
+    tk.Label(root, text="Reps / class", **lab).grid(row=3, column=0, sticky="w",
+                                                    padx=10, pady=2)
+    tk.Spinbox(root, from_=1, to=99, width=6, textvariable=reps_var).grid(
+        row=3, column=1, sticky="w", padx=10, pady=2)
+    tk.Label(root, textvariable=err_var, bg="#111", fg="#ff6666").grid(
+        row=4, column=0, columnspan=2, sticky="w", padx=10)
+    if warn:
+        tk.Label(root, text="WARNING: " + warn, bg="#111", fg="#ffb84d",
+                 wraplength=470, justify="left").grid(row=5, column=0, columnspan=2,
+                                                      sticky="w", padx=10, pady=(2, 4))
+    btns = tk.Frame(root, bg="#111")
+    btns.grid(row=6, column=0, columnspan=2, pady=10)
+    ok_btn = tk.Button(btns, text="OK - start", width=14, command=lambda: _on_ok())
+    ok_btn.pack(side="left", padx=6)
+    tk.Button(btns, text="Cancel", width=10, command=lambda: _on_cancel()).pack(
+        side="left", padx=6)
+
+    def _sync():
+        st.subject = subject_var.get()
+        st.words = words_var.get()
+        try:
+            st.reps = max(1, int(float(reps_var.get())))
+        except Exception:
+            st.reps = DEFAULT_REPS
+
+    def _refresh(*_):
+        _sync()
+        good = st.can_proceed()
+        ok_btn.configure(state=("normal" if good else "disabled"))
+        err_var.set("" if good else "enter a subject name and at least one class")
+
+    def _on_radio():
+        st.choose(wordset_var.get())
+        words_var.set(st.words)           # refill box; the trace re-runs _refresh
+        _refresh()
+
+    def _on_ok():
+        _sync()
+        try:
+            cfg = st.resolve()
+        except ValueError as e:
+            err_var.set(str(e))
+            return
+        cfg["period"] = args.period or C.CUE_PERIOD_S
+        cfg["jitter"] = DEFAULT_JITTER_S if args.jitter is None else args.jitter
+        cfg["port"] = args.port or (list_serial_ports() or [None])[0]
+        result["cfg"] = cfg
+        root.quit()
+
+    def _on_cancel():
+        result["cfg"] = None
+        root.quit()
+
+    subject_var.trace_add("write", _refresh)
+    words_var.trace_add("write", _refresh)
+    root.protocol("WM_DELETE_WINDOW", _on_cancel)
+    e_sub.focus_set()
+    _refresh()
+    root.mainloop()
+    if owns:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+    return result["cfg"]
+
+
+def data_root_or_fallback():
+    """(root, warn): where sessions are written. Loud ./recordings/ fallback
+    when CIPHER_DATA is unset, so a session is never silently dropped into a
+    home-dir default (config.DATA_ROOT's silent fallback is wrong for recording)."""
+    root = os.environ.get("CIPHER_DATA")
+    if root:
+        return Path(root), None
+    warn = ("CIPHER_DATA is not set - saving under ./recordings/. Set CIPHER_DATA "
+            "to your Recordings folder so this session lands with the rest of the data.")
+    return Path("recordings").resolve(), warn
+
+
+def make_session_dir(subject, setname, started_unix, data_root=None):
+    """Build and create the session directory, never prompted:
+
+        <root>/<subject>_interleaved/<YYYY-MM-DD>/<setname>_<HHMM>/
+
+    A '_2', '_3' ... suffix is added if another session already started this
+    minute, so two sessions never collide. Returns (outdir, warn) where warn is
+    the CIPHER_DATA-unset message (also copied into the sidecar notes) or None.
+    """
+    warn = None
+    if data_root is None:
+        data_root, warn = data_root_or_fallback()
+    dt = datetime.fromtimestamp(started_unix)
+    parent = Path(data_root) / f"{subject}_interleaved" / dt.strftime("%Y-%m-%d")
+    base = f"{setname}_{dt.strftime('%H%M')}"
+    outdir, i = parent / base, 2
+    while outdir.exists():
+        outdir = parent / f"{base}_{i}"
+        i += 1
+    outdir.mkdir(parents=True, exist_ok=True)
+    return outdir, warn
 
 
 # =========================================================================
@@ -1155,16 +1776,30 @@ def run_session(plan, board, csv_path, sidecar_path, display, keys,
     ok = True
     try:
         if check_contact:
-            out("\nsignal check (5 s) - per-channel std is a crude contact proxy:")
-            ok, problems, _ = contact_check(board, sleep=sleep, out=out)
-            if not ok:
-                out("\nCONTACT CHECK FAILED:")
-                for p in problems:
-                    out(f"  - {p}")
-                out("Refusing to cue. Fix the electrodes and run again.")
-                sidecar.note("aborted: contact check failed")
-                return None, False
-            out("  contact check PASSED\n")
+            # A GUI display runs the gate as an interactive screen; anything
+            # else (terminal, NullDisplay in the tests) uses the text gate. Same
+            # flat/railed rule either way.
+            gate = getattr(display, "contact_gate", None)
+            if gate is not None:
+                proceed, overridden, problems = gate(board, sleep=sleep, out=out)
+                if not proceed:
+                    sidecar.note("aborted at contact gate (operator closed the window)")
+                    return None, False
+                if overridden:
+                    sidecar.note("contact gate OVERRIDDEN by operator (start anyway)"
+                                 + ("; flagged: " + "; ".join(problems)
+                                    if problems else ""))
+            else:
+                out("\nsignal check (5 s) - per-channel std is a crude contact proxy:")
+                ok, problems, _ = contact_check(board, sleep=sleep, out=out)
+                if not ok:
+                    out("\nCONTACT CHECK FAILED:")
+                    for p in problems:
+                        out(f"  - {p}")
+                    out("Refusing to cue. Fix the electrodes and run again.")
+                    sidecar.note("aborted: contact check failed")
+                    return None, False
+                out("  contact check PASSED\n")
         session = Session(plan, board, sidecar, display=display, keys=keys,
                           clock=clock, sleep=sleep, now=now)
         issued = session.run()
@@ -1190,10 +1825,12 @@ def selftest(args, out=print):
     """30 s FakeBoard session: 6 cues, one pause, one ignore, cross-check."""
     outdir = Path(args.outdir) if args.outdir else \
         Path(tempfile.mkdtemp(prefix="recorder_selftest_"))
-    if args.fast:
+    gui = getattr(args, "gui", False)
+    if args.fast and not gui:
         vc = VirtualClock(unix0=time.time())
         clock, sleep, now = vc, vc.sleep, vc.now
     else:
+        # --gui is an interactive human preview, so it needs a real clock.
         clock, sleep, now = time.monotonic, time.sleep, time.time
     started = now()
     seed = int(started)
@@ -1208,19 +1845,39 @@ def selftest(args, out=print):
     csv_path, sidecar_path = paths_for(outdir, plan.subject, started)
     plan.csv_path = csv_path
     board = FakeBoard(clock=clock, now=now, seed=seed)
-    # after cue 1: pause, resume 3 s later.  after cue 3: ignore.
-    keys = ScriptedKeys({1: [("p", 0.2), ("r", 3.0)], 3: [("x", 0.2)]}, clock)
     out(f"--selftest: FakeBoard, {plan.describe()}")
-    out(f"  clock: {'virtual' if args.fast else 'real time (~35 s)'}")
+    out(f"  clock: {'real time (interactive GUI)' if gui else 'virtual' if args.fast else 'real time (~35 s)'}")
     out(f"  output dir: {outdir}")
-    display = NullDisplay() if args.quiet else Display(use_rich=not args.no_rich)
-    sidecar, ok = run_session(plan, board, csv_path, sidecar_path, display, keys,
-                             clock=clock, sleep=sleep, now=now, out=out,
-                             notes="scripts/recorder.py --selftest (FakeBoard)")
+    if gui:
+        try:
+            display = TkDisplay()
+            keys = display.keys       # human drives it: click Start, press p/r/x/Esc
+        except Exception as e:
+            out(f"  GUI unavailable ({e}); falling back to terminal display.")
+            gui = False
+    if not gui:
+        # after cue 1: pause, resume 3 s later.  after cue 3: ignore.
+        keys = ScriptedKeys({1: [("p", 0.2), ("r", 3.0)], 3: [("x", 0.2)]}, clock)
+        display = NullDisplay() if args.quiet else Display(use_rich=not args.no_rich)
+    try:
+        sidecar, ok = run_session(plan, board, csv_path, sidecar_path, display, keys,
+                                 clock=clock, sleep=sleep, now=now, out=out,
+                                 notes="scripts/recorder.py --selftest (FakeBoard)")
+        if gui and sidecar is not None:
+            display.end_screen(outdir, csv_path, sidecar_path, ok)
+    finally:
+        if gui:
+            try:
+                display.close()
+            except Exception:
+                pass
     if sidecar is None:
         return 1
     voided = [c["label"] for c in sidecar.data["cues"] if c["ignored"]]
-    out(f"  keys pressed: {keys.pressed}   ignored cue labels: {voided}")
+    if not gui:
+        out(f"  keys pressed: {keys.pressed}   ignored cue labels: {voided}")
+    else:
+        out(f"  ignored cue labels: {voided}")
     return 0 if ok else 1
 
 
@@ -1232,6 +1889,10 @@ def main(argv=None):
                     help="--selftest on a virtual clock (instant)")
     ap.add_argument("--quiet", action="store_true", help="no live UI")
     ap.add_argument("--no-rich", action="store_true", help="force plain ANSI UI")
+    ap.add_argument("--gui", action="store_true",
+                    help="preview the fullscreen GUI on FakeBoard (with --selftest)")
+    ap.add_argument("--no-gui", action="store_true",
+                    help="use the legacy in-place terminal UI instead of the GUI")
     ap.add_argument("--subject", default=None)
     ap.add_argument("--classes", default=None, help="comma-separated")
     ap.add_argument("--reps", type=int, default=None)
@@ -1245,28 +1906,82 @@ def main(argv=None):
     if args.selftest:
         return selftest(args)
 
-    cfg = interview(args)
+    # --- collect session parameters ---
+    # GUI is the default: a small tk dialog. --no-gui (or a headless machine, or
+    # a dialog failure) falls back to the terminal interview.
+    use_gui = not args.no_gui
+    cfg = None
+    if use_gui:
+        try:
+            cfg = gui_interview(args)
+        except Exception as e:
+            print(f"GUI dialog unavailable ({e}); falling back to the terminal interview.")
+            use_gui = False
+    if not use_gui:
+        cfg = interview(args)
+    if cfg is None:
+        print("cancelled.")
+        return 1
+
     started = time.time()
     seed = int(started)
+    setname = cfg.get("setname") or setname_for(cfg["classes"])
+
+    # --- output directory: built automatically, never prompted ---
+    if args.outdir:
+        outdir = Path(args.outdir)
+        outdir.mkdir(parents=True, exist_ok=True)
+        warn = None
+    else:
+        outdir, warn = make_session_dir(cfg["subject"], setname, started)
+    notes = args.notes
+    if warn:
+        print("WARNING: " + warn)
+        notes = (notes + "; " if notes else "") + warn
+
     plan = make_plan(cfg["subject"], cfg["classes"], cfg["reps"], cfg["period"],
                      cfg["jitter"], seed, started, port=cfg["port"])
-    csv_path, sidecar_path = paths_for(cfg["outdir"], plan.subject, started)
+    csv_path, sidecar_path = paths_for(outdir, plan.subject, started)
     plan.csv_path = csv_path
-    if not confirm_start(plan, cfg["outdir"]):
-        print("aborted.")
-        return 1
+
+    # --- build the UI (the contact-gate Start replaces confirm_start in GUI) ---
+    display = keys = None
+    if use_gui:
+        try:
+            display = TkDisplay()
+            keys = display.keys
+        except Exception as e:
+            print(f"GUI unavailable ({e}); falling back to the terminal UI.")
+            use_gui = False
+    if not use_gui:
+        if not confirm_start(plan, outdir):
+            print("aborted.")
+            return 1
+        keys = KeyReader()
+        display = Display(use_rich=not args.no_rich)
+
     try:
         board = BoardIO(cfg["port"])
     except Exception as e:
         print(f"could not open the board on {cfg['port']!r}: {e}")
+        keys.close()
+        if use_gui:
+            display.close()
         return 1
-    keys = KeyReader()
-    display = Display(use_rich=not args.no_rich)
     try:
-        _, ok = run_session(plan, board, csv_path, sidecar_path, display, keys,
-                            out=print, notes=args.notes)
+        sc, ok = run_session(plan, board, csv_path, sidecar_path, display, keys,
+                             out=print, notes=notes)
+        print("")
+        print(f"OUTPUT: {outdir}")
+        if use_gui and sc is not None:
+            display.end_screen(outdir, csv_path, sidecar_path, ok, warn=warn)
     finally:
         keys.close()
+        if use_gui:
+            try:
+                display.close()
+            except Exception:
+                pass
     return 0 if ok else 1
 
 

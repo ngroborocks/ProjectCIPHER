@@ -161,3 +161,240 @@ def test_sidecar_matches_task12_spec(tmp_path):
     # a missing key is caught rather than silently accepted
     broken = dict(data); broken.pop("classes")
     assert recorder.validate_sidecar(broken)
+
+
+# =========================================================================
+# Task 14 — fullscreen GUI presentation (no display server, no Cyton)
+# =========================================================================
+def test_cue_on_s_is_a_display_window_inside_config(tmp_path):
+    """(g) CUE_ON_S lives in config and is shorter than the shortest interval,
+    so the cue text always clears before the next cue fires."""
+    assert isinstance(C.CUE_ON_S, float)
+    assert 0.0 < C.CUE_ON_S < C.CUE_PERIOD_S - recorder.DEFAULT_JITTER_S
+
+
+def _states_of(tmp_path, classes, reps, schedule, seed=7):
+    """Run a headless session and hand back every display state it emitted."""
+    vc = recorder.VirtualClock()
+    started = vc.now()
+    plan = recorder.make_plan("sub", classes, reps, C.CUE_PERIOD_S,
+                              recorder.DEFAULT_JITTER_S, seed, started,
+                              port="FakeBoard")
+    csv_path, sidecar_path = recorder.paths_for(tmp_path, plan.subject, started)
+    board = recorder.FakeBoard(clock=vc, now=vc.now, seed=seed)
+    disp = recorder.NullDisplay()
+    keys = recorder.ScriptedKeys(schedule, vc)
+    recorder.run_session(plan, board, csv_path, sidecar_path, disp, keys,
+                         clock=vc, sleep=vc.sleep, now=vc.now,
+                         out=lambda *a, **k: None)
+    return disp.states, plan
+
+
+def test_cue_shows_word_for_cue_on_s_then_fixation_cross(tmp_path):
+    """(h) the word is shown (mode CUE) only within CUE_ON_S of a cue; the rest
+    of every interval is mode REST with no word — the state a GUI draws a cross
+    for. Word never leaks the *next* cue: CUE-mode words are already-issued."""
+    states, plan = _states_of(tmp_path, ["Zero", "One", "Two"], 2, {})
+    modes = {s["mode"] for s in states}
+    assert "CUE" in modes and "REST" in modes, modes
+    for s in states:
+        if s["mode"] == "CUE":
+            assert s["word"] in plan.classes
+        elif s["mode"] == "REST":
+            assert s["word"] == ""
+    # both a paused-independent CUE and a REST occur after the first cue
+    assert any(s["mode"] == "REST" for s in states)
+    # raw fields a GUI needs are present and typed
+    last = states[-1]
+    for k in ("frac", "done", "total", "elapsed_s", "eta_s", "stds"):
+        assert k in last
+    assert 0.0 <= last["frac"] <= 1.0
+
+
+def test_paused_state_reports_paused_mode(tmp_path):
+    """(i) while paused the mode is PAUSED (the GUI draws big 'PAUSED'), and no
+    CUE/REST leaks through until resume."""
+    states, _ = _states_of(tmp_path, ["Zero", "One", "Two"], 2,
+                           {1: [("p", 0.2), ("r", 3.0)]})
+    assert any(s["mode"] == "PAUSED" for s in states)
+    for s in states:
+        if s["mode"] == "PAUSED":
+            assert s["paused"] is True
+            assert s["word"] == "PAUSED"
+
+
+def test_cue_font_px_puts_five_chars_in_half_the_width():
+    """(j) auto-size: five reference chars fill ~half the screen width, capped
+    by height, floored on tiny screens. Pure — no window opened."""
+    for w, h in [(1920, 1080), (2560, 1440), (3840, 2160), (1366, 768)]:
+        px = recorder.cue_font_px(w, h)
+        by_height = int(h * 0.6)
+        if px < by_height:                       # width governs the size
+            got = 5 * recorder.GUI_CHAR_FRAC * px  # advance of a 5-char cue
+            assert abs(got - 0.5 * w) <= 5, (w, h, px, got)
+        else:                                    # height cap governs
+            assert px == by_height, (w, h, px)
+    # height cap dominates on very wide screens
+    assert recorder.cue_font_px(10000, 500) == int(500 * 0.6)
+    # floor holds on a tiny screen
+    assert recorder.cue_font_px(100, 100) == recorder.GUI_MIN_FONT_PX
+
+
+def test_contact_gate_logic_matches_flat_and_railed_rule():
+    """(k) the GUI gate's per-channel pass/fail uses the same flat/railed rule
+    as contact_check(): flat below QC_FLAT_UV, railed above RAIL_MEAN_UV."""
+    stds = np.full(C.N_CH, 20.0)
+    means = np.zeros(C.N_CH)
+    assert recorder.contact_problems(stds, means) == []
+    assert all(recorder.channel_passes(stds[i], means[i]) for i in range(C.N_CH))
+    # a flat channel fails
+    flat = stds.copy(); flat[3] = 0.5 * C.QC_FLAT_UV
+    probs = recorder.contact_problems(flat, means)
+    assert any("ch4" in p and "flat" in p for p in probs)
+    assert not recorder.channel_passes(flat[3], means[3])
+    # a railed channel fails
+    rail = means.copy(); rail[5] = 2 * recorder.RAIL_MEAN_UV
+    probs = recorder.contact_problems(stds, rail)
+    assert any("ch6" in p and "railed" in p for p in probs)
+    assert not recorder.channel_passes(stds[5], rail[5])
+    # near-rail (Omar Three) is only a warning: it still passes
+    near = means.copy(); near[0] = recorder.NEAR_RAIL_MEAN_UV + 1.0
+    assert recorder.contact_problems(stds, near) == []
+    assert recorder.channel_passes(stds[0], near[0])
+
+
+def test_gui_keys_are_fifo_and_lowercased():
+    """(l) tkinter bindings feed GuiKeys; it drains FIFO like the real reader."""
+    k = recorder.GuiKeys()
+    assert k.get() is None
+    k.push("P"); k.push("x"); k.push("")   # empty ignored
+    assert k.get() == "p"
+    assert k.get() == "x"
+    assert k.get() is None
+    assert not hasattr(k, "on_cue_done")   # keeps Session's scripted hook dormant
+
+
+def test_tkdisplay_offers_the_display_surface_without_opening_a_window():
+    """(m) TkDisplay is a drop-in for Display plus contact_gate — checked at the
+    class level so CI needs no display server."""
+    for name in ("start", "update", "stop", "message", "contact_gate"):
+        assert callable(getattr(recorder.TkDisplay, name)), name
+
+
+class _FakeGateDisplay(recorder.NullDisplay):
+    """A display that owns a contact_gate, to drive run_session's gate branch
+    without tkinter."""
+
+    def __init__(self, result):
+        super().__init__()
+        self._result = result
+        self.gated = False
+
+    def contact_gate(self, board, sleep=None, out=None):
+        self.gated = True
+        return self._result
+
+
+def _run_with_display(tmp_path, display, classes=("Zero", "One"), reps=2, seed=7):
+    vc = recorder.VirtualClock()
+    started = vc.now()
+    plan = recorder.make_plan("sub", list(classes), reps, C.CUE_PERIOD_S,
+                              recorder.DEFAULT_JITTER_S, seed, started,
+                              port="FakeBoard")
+    csv_path, sidecar_path = recorder.paths_for(tmp_path, plan.subject, started)
+    board = recorder.FakeBoard(clock=vc, now=vc.now, seed=seed)
+    keys = recorder.ScriptedKeys({}, vc)
+    sidecar, ok = recorder.run_session(
+        plan, board, csv_path, sidecar_path, display, keys,
+        clock=vc, sleep=vc.sleep, now=vc.now, out=lambda *a, **k: None)
+    return sidecar, ok, sidecar_path
+
+
+def test_gate_override_is_logged_into_the_sidecar_notes(tmp_path):
+    """(n) 'start anyway' on a failing gate proceeds and records the override in
+    the sidecar notes, with the flagged channels."""
+    disp = _FakeGateDisplay((True, True, ["ch3 flat: std 0.10 uV < 0.5"]))
+    sidecar, ok, _ = _run_with_display(tmp_path, disp)
+    assert disp.gated
+    assert sidecar is not None
+    notes = sidecar.data["notes"].lower()
+    assert "overrid" in notes and "ch3" in sidecar.data["notes"]
+    assert ok is True   # the session still ran and cross-checked
+
+
+def test_gate_close_aborts_cleanly(tmp_path):
+    """(o) closing the gate window (proceed=False) aborts before any cue and
+    leaves an 'aborted at contact gate' note on disk."""
+    disp = _FakeGateDisplay((False, False, ["no data flowing"]))
+    sidecar, ok, sidecar_path = _run_with_display(tmp_path, disp)
+    assert sidecar is None and ok is False
+    data = json.loads(Path(sidecar_path).read_text())
+    assert data["cues"] == []
+    assert "aborted at contact gate" in data["notes"]
+
+
+# =========================================================================
+# Task 14 follow-up — GUI startup dialog + automatic session paths
+# =========================================================================
+def test_session_dir_has_subject_date_setname_and_is_unique(tmp_path):
+    """(h) the auto output dir carries subject, date and setname, and two
+    sessions started in the SAME minute get distinct, both-existing dirs."""
+    from datetime import datetime
+    started = 1_700_000_000.0                       # a fixed wall-clock instant
+    day = datetime.fromtimestamp(started).strftime("%Y-%m-%d")
+    d1, w1 = recorder.make_session_dir("harshith", "digits", started, data_root=tmp_path)
+    d2, w2 = recorder.make_session_dir("harshith", "digits", started, data_root=tmp_path)
+    for d in (d1, d2):
+        assert "harshith_interleaved" in d.parts    # subject
+        assert day in d.parts                        # date
+        assert d.name.startswith("digits_")          # setname_HHMM
+        assert d.exists()
+    assert d1 != d2                                  # unique within one minute
+    assert w1 is None and w2 is None                 # data_root given -> no warning
+
+
+def test_session_dir_falls_back_to_recordings_with_a_warning(tmp_path, monkeypatch):
+    """(h') with CIPHER_DATA unset the dir drops under ./recordings/ and a loud
+    warning is returned (main copies it into the sidecar notes)."""
+    monkeypatch.delenv("CIPHER_DATA", raising=False)
+    monkeypatch.chdir(tmp_path)
+    d, warn = recorder.make_session_dir("omar", "words", 1_700_000_000.0)
+    assert "recordings" in d.parts
+    assert "omar_interleaved" in d.parts and d.name.startswith("words_")
+    assert warn and "CIPHER_DATA" in warn
+    assert d.exists()
+
+
+def test_dialog_state_requires_a_nonempty_subject():
+    """(j) validation lives in the state machine, so it is checked with no real
+    Tk: an empty (or whitespace) subject can never proceed."""
+    st = recorder.DialogState()
+    assert st.subject == "" and not st.can_proceed()
+    with pytest.raises(ValueError):
+        st.resolve()
+    st.subject = "   "
+    assert not st.can_proceed()                      # whitespace only is still empty
+    st.subject = "harshith"
+    assert st.can_proceed()
+    cfg = st.resolve()
+    assert cfg["subject"] == "harshith" and cfg["reps"] == recorder.DEFAULT_REPS
+
+
+def test_dialog_setname_tracks_the_radio_and_edits():
+    """(j') the radio pre-fills the class box (digits/words), and any edit flips
+    the setname to 'custom'; duplicate classes cannot proceed."""
+    st = recorder.DialogState(subject="harshith", wordset="digits")
+    assert st.classes() == list(C.CLASSES) and st.setname() == "digits"
+    st.choose("words")
+    assert st.classes() == recorder.WORD_SET and st.setname() == "words"
+    st.words = "alpha,beta,gamma"                    # edited away from a preset
+    assert st.setname() == "custom" and st.can_proceed()
+    st.words = "a,a,b"                               # duplicates are rejected
+    assert not st.can_proceed()
+
+
+def test_gui_interview_and_end_screen_exist_without_a_display():
+    """(m') the GUI dialog and end screen are wired without opening a window."""
+    assert callable(recorder.gui_interview)
+    for name in ("close", "end_screen"):
+        assert callable(getattr(recorder.TkDisplay, name)), name

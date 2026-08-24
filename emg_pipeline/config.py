@@ -24,6 +24,14 @@ CUE_PERIOD_S = 5.0015                # stimulus program cue interval, seconds
 # .period_from_markers() measures the interval per session whenever that
 # session recorded usable markers.
 
+CUE_ON_S = 2.0                       # seconds the cue word/digit stays on screen
+# scripts/recorder.py shows each cue in huge text for CUE_ON_S, then a fixation
+# cross for the remainder of the inter-cue interval (CUE_PERIOD_S +/- jitter, so
+# rest is ~2.5-3.5 s). This is a display window only: it does not change when the
+# marker fires (still at cue onset) or the interval length. Keep CUE_ON_S below
+# the shortest interval (CUE_PERIOD_S - jitter) so the word always clears before
+# the next cue.
+
 # ---- filtering -----------------------------------------------------------
 BAND        = (20.0, 110.0)          # Hz, EMG band (110 < Nyquist 125)
 BAND_ORDER  = 4
