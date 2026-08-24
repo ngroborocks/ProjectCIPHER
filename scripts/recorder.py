@@ -1,0 +1,1274 @@
+"""Cued EMG recording for the OpenBCI Cyton via BrainFlow.
+
+Replaces `cyton_marker_logger.py` for every future session. It exists to fix
+the four data-collection failures documented in `docs/DATA_AUDIT.md`:
+
+* **zero-marker sessions** — four Harshith sessions recorded no markers at all
+  and had to have their cue grid reconstructed from the EMG envelope. Here the
+  marker is inserted by the same code that draws the cue, and a sidecar JSON is
+  written next to the CSV so labels survive even if the marker channel fails
+  again.
+* **one-digit-per-session confound** — every digit was its own recording, so a
+  classifier reaches 100 % from DC offsets alone. The default session now
+  interleaves all ten classes.
+* **unlogged restarts** — pause/resume/ignore are markers *and* sidecar
+  entries, so the operator's interventions are in the record.
+* **label-by-folder-name** — the label of every cue is written per trial.
+
+Marker codes (`config.MARKER_CODES`, imported, never re-typed here):
+
+    cue for class k (0-based, index into this session's class list)
+                             -> CUE_BASE + k  == 1.0 .. n_classes
+    PAUSE                    -> 90.0
+    RESUME                   -> 91.0
+    IGNORE                   -> 92.0
+
+The legacy pipeline (`io_brainflow.read_brainflow_csv`) treats *any* nonzero
+marker value as a cue onset, so **codes >= 90 must never be interpreted as
+cues**. `marker_repair`/`dataset` are taught to read the sidecar and to filter
+control codes in Task 12; until then, a session recorded here would hand four
+spurious "cues" per pause/ignore to the old path. The sidecar is the source of
+truth for labels; the marker channel remains the precise sample-accurate
+anchor.
+
+Sidecar layout — written to `<csv stem>.cues.json` beside the CSV, rewritten in
+full after every cue so a crash loses at most the cue in flight:
+
+    {"subject", "started_unix", "seed", "cue_period_s", "jitter_s",
+     "classes", "cues": [{"sample", "label", "t_unix", "ignored", "reason"}],
+     "pauses": [{"pause_sample", "resume_sample"}], "notes", ...}
+
+`sample` is `BoardShim.get_board_data_count()` read immediately before
+`insert_marker()`, i.e. the number of samples the board had delivered at that
+moment. It is good to about one packet (~1 sample at 250 Hz) and is meant for
+cross-checking and for salvaging sessions where markers fail — the marker
+channel, not this field, is the anchor epoching uses. Note also that
+`read_brainflow_csv` trims leading all-zero EMG rows, so CSV row indices can
+sit a constant offset below these values; the end-of-session cross-check
+reports that offset and the residual scatter around it.
+
+Usage:
+
+    python scripts/recorder.py                 # interactive session
+    python scripts/recorder.py --selftest      # 30 s FakeBoard run, no hardware
+    python scripts/recorder.py --selftest --fast   # same on a virtual clock
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from emg_pipeline import config as C
+from emg_pipeline.io_brainflow import read_brainflow_csv
+
+# ---- operator defaults ---------------------------------------------------
+# config.py stays the single source of truth for *pipeline* constants (sample
+# rate, cue period, class names, marker codes) and those are imported below.
+# The values here are this program's interview defaults and UI timings: they
+# describe how a session is run, not how the recording is interpreted, and
+# nothing in emg_pipeline/ reads them.
+DEFAULT_REPS      = 10        # repetitions per class
+DEFAULT_JITTER_S  = 0.5       # inter-cue interval = period +/- U(-j, +j)
+LEAD_IN_S         = 3.0       # quiet gap between "start" and the first cue
+CONTACT_CHECK_S   = 5.0       # signal-quality window before cueing may begin
+POLL_S            = 0.02      # keyboard / display poll interval
+STD_REFRESH_S     = 2.0       # live per-channel std refresh
+RAIL_MEAN_UV      = 100_000.0 # |channel mean| above this = railed electrode
+NEAR_RAIL_MEAN_UV = 50_000.0  # ... above this = warn (Omar Three sat at 57 mV)
+MAX_RUN           = 2         # no class may appear more than twice in a row
+PLAN_ATTEMPTS     = 200       # random cue-list draws before the greedy fallback
+RECORDER_VERSION  = 1
+
+# ---- marker codes (from config; never hard-coded here) -------------------
+CUE_BASE    = C.MARKER_CODES["CUE_BASE"]
+PAUSE_CODE  = C.MARKER_CODES["PAUSE"]
+RESUME_CODE = C.MARKER_CODES["RESUME"]
+IGNORE_CODE = C.MARKER_CODES["IGNORE"]
+CONTROL_CODES = (PAUSE_CODE, RESUME_CODE, IGNORE_CODE)
+
+
+def cue_code(k: int) -> float:
+    """Marker value for class index k (0-based within the session's classes)."""
+    return float(CUE_BASE + k)
+
+
+def is_cue_code(value: float, n_classes: int) -> bool:
+    """True for cue markers, False for the >= 90 control codes and for 0."""
+    return CUE_BASE - 0.5 <= float(value) < CUE_BASE + n_classes - 0.5
+
+
+def class_from_code(value: float) -> int:
+    """Inverse of cue_code()."""
+    return int(round(float(value) - CUE_BASE))
+
+
+# =========================================================================
+# cue plan
+# =========================================================================
+def build_cue_list(classes, reps, rng, max_run=MAX_RUN):
+    """`reps` of every class, shuffled, with no run of more than `max_run`.
+
+    A single-class session cannot satisfy the run constraint (and reproduces
+    the session confound); it is allowed, unconstrained, with a warning
+    printed by the interview.
+    """
+    classes = list(classes)
+    if reps < 1:
+        raise ValueError("reps must be >= 1")
+    if len(classes) == 1:
+        return classes * reps
+    for _ in range(PLAN_ATTEMPTS):
+        seq = _draw(classes, reps, rng, max_run, greedy=False)
+        if seq is not None:
+            return seq
+    # Weighted draws can paint themselves into a corner (only the just-used
+    # class left). Always-take-the-commonest-eligible cannot, whenever any
+    # valid arrangement exists at all.
+    seq = _draw(classes, reps, rng, max_run, greedy=True)
+    if seq is None:
+        raise ValueError(f"no arrangement of {len(classes)} classes x {reps} "
+                         f"reps avoids runs longer than {max_run}")
+    return seq
+
+
+def _draw(classes, reps, rng, max_run, greedy):
+    left = {c: reps for c in classes}
+    out = []
+    for _ in range(reps * len(classes)):
+        blocked = out[-1] if len(out) >= max_run and len(set(out[-max_run:])) == 1 else None
+        pool = [c for c in classes if left[c] > 0 and c != blocked]
+        if not pool:
+            return None
+        if greedy:
+            best = max(left[c] for c in pool)
+            pool = [c for c in pool if left[c] == best]
+            pick = pool[int(rng.integers(len(pool)))]
+        else:
+            w = np.array([left[c] for c in pool], float)
+            pick = pool[int(rng.choice(len(pool), p=w / w.sum()))]
+        out.append(pick)
+        left[pick] -= 1
+    return out
+
+
+def build_intervals(n_cues, period, jitter, rng):
+    """Gap in seconds from cue i to cue i+1, for i in 0..n_cues-2.
+
+    Jittered so the subject cannot learn to anticipate the cue and so the
+    fixed-5-s-grid assumption `marker_repair` had to make is retired.
+    """
+    n = max(0, n_cues - 1)
+    return [float(period + rng.uniform(-jitter, jitter)) for _ in range(n)]
+
+
+@dataclass
+class SessionPlan:
+    subject: str
+    classes: list
+    reps: int
+    period_s: float
+    jitter_s: float
+    seed: int
+    started_unix: float
+    cues: list = field(default_factory=list)       # class label per cue
+    intervals: list = field(default_factory=list)  # gap after cue i
+    csv_path: Path = None
+    port: str = None
+
+    @property
+    def n_cues(self):
+        return len(self.cues)
+
+    @property
+    def est_duration_s(self):
+        return LEAD_IN_S + sum(self.intervals) + self.period_s
+
+    def describe(self):
+        m, s = divmod(int(round(self.est_duration_s)), 60)
+        return (f"{len(self.classes)} classes x {self.reps} reps = "
+                f"{self.n_cues} cues, ~{m:d} min {s:02d} s "
+                f"(period {self.period_s:.4f} s +/- {self.jitter_s:.2f} s)")
+
+
+def make_plan(subject, classes, reps, period, jitter, seed, started_unix,
+              csv_path=None, port=None):
+    rng = np.random.default_rng(seed)
+    cues = build_cue_list(classes, reps, rng)
+    intervals = build_intervals(len(cues), period, jitter, rng)
+    return SessionPlan(subject=subject, classes=list(classes), reps=reps,
+                       period_s=period, jitter_s=jitter, seed=seed,
+                       started_unix=started_unix, cues=cues,
+                       intervals=intervals, csv_path=csv_path, port=port)
+
+
+# =========================================================================
+# board I/O — every BrainFlow call the recorder makes lives in here
+# =========================================================================
+class BoardIO:
+    """Thin wrapper over `BoardShim` so the session loop can be tested.
+
+    brainflow is imported lazily: tests and `--selftest` run with FakeBoard on
+    machines that have never seen a Cyton.
+
+    Deliberately offers no `get_board_data()`: that call *drains* the ring
+    buffer, which would make `get_board_data_count()` (our sidecar sample
+    index) stop tracking total samples. `current_data()` peeks instead.
+    """
+
+    def __init__(self, serial_port, board_id=None):
+        from brainflow.board_shim import BoardShim, BrainFlowInputParams, BoardIds
+        BoardShim.enable_dev_board_logger()
+        self._shim_cls = BoardShim
+        self.board_id = int(BoardIds.CYTON_BOARD if board_id is None else board_id)
+        params = BrainFlowInputParams()
+        params.serial_port = serial_port
+        self.serial_port = serial_port
+        self.board = BoardShim(self.board_id, params)
+        self.csv_path = None
+
+    def prepare(self):
+        self.board.prepare_session()
+
+    def start(self, csv_path, num_samples=450000):
+        self.csv_path = Path(csv_path)
+        self.csv_path.parent.mkdir(parents=True, exist_ok=True)
+        # file:// streamer writes exactly the BrainFlow-RAW tab CSV that
+        # io_brainflow.read_brainflow_csv reads.
+        self.board.add_streamer(f"file://{self.csv_path}:w")
+        # The ring buffer must outlast the session or get_board_data_count()
+        # saturates and the sidecar sample indices freeze.
+        self.board.start_stream(num_samples)
+
+    def sample_count(self) -> int:
+        return int(self.board.get_board_data_count())
+
+    def insert_marker(self, code) -> None:
+        self.board.insert_marker(float(code))
+
+    def current_data(self, n) -> np.ndarray:
+        return np.asarray(self.board.get_current_board_data(int(n)), dtype=float)
+
+    def stop(self):
+        self.board.stop_stream()
+
+    def release(self):
+        self.board.release_session()
+
+
+class FakeBoard:
+    """Hardware-free stand-in with BoardIO's surface.
+
+    Samples advance off the injected clock, and `stop()` writes a
+    BrainFlow-RAW CSV containing the markers that were inserted, so the
+    end-of-session cross-check runs for real. Markers land on exactly the row
+    `insert_marker` reported, which a real board only manages to within a
+    packet.
+    """
+
+    def __init__(self, clock=time.monotonic, now=time.time, seed=0,
+                 amplitude_uv=20.0, dc_uv=None, flat_channels=()):
+        self.clock, self.now = clock, now
+        self.rng = np.random.default_rng(seed)
+        self.amplitude_uv = amplitude_uv
+        self.dc_uv = (np.linspace(-4_000.0, 4_000.0, C.N_CH) if dc_uv is None
+                      else np.asarray(dc_uv, float))
+        self.flat_channels = tuple(flat_channels)
+        self.markers = []            # (sample, code) in insertion order
+        self.prepared = self.started = self.released = False
+        self.csv_path = None
+        self._t0 = self._unix0 = None
+        self._n_at_stop = None
+
+    # -- BoardIO surface ---------------------------------------------------
+    def prepare(self):
+        self.prepared = True
+
+    def start(self, csv_path, num_samples=450000):
+        self.csv_path = Path(csv_path)
+        self.csv_path.parent.mkdir(parents=True, exist_ok=True)
+        self._t0, self._unix0 = self.clock(), self.now()
+        self.started = True
+
+    def sample_count(self) -> int:
+        if not self.started:
+            return 0
+        return int((self.clock() - self._t0) * C.SR)
+
+    def insert_marker(self, code) -> None:
+        self.markers.append((self.sample_count(), float(code)))
+
+    def current_data(self, n) -> np.ndarray:
+        n = int(n)
+        d = np.zeros((C.N_COLS, n))
+        d[C.EMG_COLS] = self.rng.normal(0.0, self.amplitude_uv, (C.N_CH, n))
+        d[C.EMG_COLS] += self.dc_uv[:, None]
+        for ch in self.flat_channels:
+            d[C.EMG_COLS[ch]] = self.dc_uv[ch]
+        d[C.PKT_COL] = np.arange(n) % 256
+        d[C.TS_COL] = self.now() - np.arange(n)[::-1] / C.SR
+        return d
+
+    def stop(self):
+        self._n_at_stop = max(self.sample_count(), 1)
+        self._write_csv()
+
+    def release(self):
+        self.released = True
+
+    # -- test helpers ------------------------------------------------------
+    def cue_markers(self, n_classes):
+        return [(s, v) for s, v in self.markers if is_cue_code(v, n_classes)]
+
+    def control_markers(self):
+        return [(s, v) for s, v in self.markers if v in CONTROL_CODES]
+
+    def _write_csv(self):
+        n = self._n_at_stop
+        d = np.zeros((n, C.N_COLS))
+        d[:, C.PKT_COL] = np.arange(n) % 256
+        d[:, C.EMG_COLS] = self.rng.normal(0.0, self.amplitude_uv, (n, C.N_CH))
+        d[:, C.EMG_COLS] += self.dc_uv[None, :]
+        for ch in self.flat_channels:
+            d[:, C.EMG_COLS[ch]] = self.dc_uv[ch]
+        d[:, C.TS_COL] = self._unix0 + np.arange(n) / C.SR
+        used = set()
+        for sample, code in self.markers:
+            row = min(max(int(sample), 0), n - 1)
+            while row in used and row + 1 < n:   # one marker per row
+                row += 1
+            used.add(row)
+            d[row, C.MARK_COL] = code
+        with open(self.csv_path, "w", newline="") as fh:
+            np.savetxt(fh, d, delimiter="\t", fmt="%.6f")
+
+
+def list_serial_ports():
+    """Candidate serial ports, best effort, without adding a dependency."""
+    try:                                    # pyserial, if the operator has it
+        from serial.tools import list_ports
+        return [p.device for p in list_ports.comports()]
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                 r"HARDWARE\DEVICEMAP\SERIALCOMM")
+            out, i = [], 0
+            while True:
+                try:
+                    out.append(winreg.EnumValue(key, i)[1])
+                except OSError:
+                    return sorted(out)
+                i += 1
+        except Exception:
+            return []
+    import glob
+    out = []
+    for pat in ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/cu.usbserial*"):
+        out.extend(glob.glob(pat))
+    return sorted(out)
+
+
+# =========================================================================
+# keyboard
+# =========================================================================
+class KeyReader:
+    """Non-blocking single-key reader (msvcrt on Windows, termios elsewhere)."""
+
+    def __init__(self):
+        self._posix = None
+        if os.name != "nt":
+            try:
+                import termios, tty
+                self._fd = sys.stdin.fileno()
+                self._old = termios.tcgetattr(self._fd)
+                tty.setcbreak(self._fd)
+                self._posix = (termios, tty)
+            except Exception:
+                self._posix = None
+
+    def get(self):
+        if os.name == "nt":
+            import msvcrt
+            if msvcrt.kbhit():
+                ch = msvcrt.getch()
+                try:
+                    return ch.decode("ascii", "ignore").lower() or None
+                except Exception:
+                    return None
+            return None
+        if self._posix is None:
+            return None
+        import select
+        if select.select([sys.stdin], [], [], 0)[0]:
+            return sys.stdin.read(1).lower()
+        return None
+
+    def close(self):
+        if self._posix is not None:
+            termios = self._posix[0]
+            termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old)
+
+
+class ScriptedKeys:
+    """Keys "pressed" on a schedule — used by the tests and by --selftest.
+
+    `schedule` maps a completed cue index to [(key, delay_s), ...]; the key is
+    delivered on the first poll at least `delay_s` after that cue fired, on the
+    same clock the session uses.
+    """
+
+    def __init__(self, schedule, clock):
+        self.schedule = {int(k): list(v) for k, v in schedule.items()}
+        self.clock = clock
+        self._armed = []             # (due_time, key)
+        self.pressed = []
+
+    def on_cue_done(self, index):
+        t = self.clock()
+        for key, delay in self.schedule.get(int(index), []):
+            self._armed.append((t + float(delay), key))
+        self._armed.sort()
+
+    def get(self):
+        now = self.clock()
+        for i, (due, key) in enumerate(self._armed):
+            if due <= now:
+                self._armed.pop(i)
+                self.pressed.append(key)
+                return key
+        return None
+
+    def close(self):
+        pass
+
+
+# =========================================================================
+# display
+# =========================================================================
+FONT = {
+    "A": (".##.", "#..#", "####", "#..#", "#..#"),
+    "B": ("###.", "#..#", "###.", "#..#", "###."),
+    "C": (".###", "#...", "#...", "#...", ".###"),
+    "D": ("###.", "#..#", "#..#", "#..#", "###."),
+    "E": ("####", "#...", "###.", "#...", "####"),
+    "F": ("####", "#...", "###.", "#...", "#..."),
+    "G": (".###", "#...", "#.##", "#..#", ".###"),
+    "H": ("#..#", "#..#", "####", "#..#", "#..#"),
+    "I": ("###", ".#.", ".#.", ".#.", "###"),
+    "J": ("..##", "...#", "...#", "#..#", ".##."),
+    "K": ("#..#", "#.#.", "##..", "#.#.", "#..#"),
+    "L": ("#...", "#...", "#...", "#...", "####"),
+    "M": ("#...#", "##.##", "#.#.#", "#...#", "#...#"),
+    "N": ("#...#", "##..#", "#.#.#", "#..##", "#...#"),
+    "O": (".##.", "#..#", "#..#", "#..#", ".##."),
+    "P": ("###.", "#..#", "###.", "#...", "#..."),
+    "Q": (".##.", "#..#", "#..#", "#.#.", ".#.#"),
+    "R": ("###.", "#..#", "###.", "#.#.", "#..#"),
+    "S": (".###", "#...", ".##.", "...#", "###."),
+    "T": ("#####", "..#..", "..#..", "..#..", "..#.."),
+    "U": ("#..#", "#..#", "#..#", "#..#", ".##."),
+    "V": ("#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    "W": ("#...#", "#...#", "#.#.#", "##.##", "#...#"),
+    "X": ("#...#", ".#.#.", "..#..", ".#.#.", "#...#"),
+    "Y": ("#...#", ".#.#.", "..#..", "..#..", "..#.."),
+    "Z": ("####", "...#", "..#.", ".#..", "####"),
+    "0": (".##.", "#..#", "#..#", "#..#", ".##."),
+    "1": (".#.", "##.", ".#.", ".#.", "###"),
+    "2": ("###.", "...#", ".##.", "#...", "####"),
+    "3": ("###.", "...#", ".##.", "...#", "###."),
+    "4": ("#..#", "#..#", "####", "...#", "...#"),
+    "5": ("####", "#...", "###.", "...#", "###."),
+    "6": (".###", "#...", "###.", "#..#", ".##."),
+    "7": ("####", "...#", "..#.", ".#..", ".#.."),
+    "8": (".##.", "#..#", ".##.", "#..#", ".##."),
+    "9": (".##.", "#..#", ".###", "...#", "###."),
+    " ": ("..", "..", "..", "..", ".."),
+}
+_UNKNOWN = ("####", "#..#", "#..#", "#..#", "####")
+
+
+def big_text(word, on="#", off=" "):
+    """5-line block rendering of `word`, for reading across the room."""
+    glyphs = [FONT.get(ch.upper(), _UNKNOWN) for ch in str(word)]
+    rows = []
+    for r in range(5):
+        rows.append("  ".join(g[r] for g in glyphs)
+                    .replace("#", on).replace(".", off))
+    return rows
+
+
+def fmt_hms(seconds):
+    seconds = max(0, int(round(seconds)))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def _enable_vt():
+    """Turn on ANSI escape handling in legacy Windows consoles."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            k.SetConsoleMode(h, mode.value | 0x0004)
+    except Exception:
+        pass
+
+
+def block_char(stream):
+    """U+2588 if the terminal can encode it, '#' on a legacy code page."""
+    try:
+        "█".encode(getattr(stream, "encoding", None) or "ascii")
+        return "█"
+    except Exception:
+        return "#"
+
+
+class Display:
+    """In-place terminal UI. Uses rich when installed, plain ANSI otherwise."""
+
+    def __init__(self, stream=None, use_rich=True):
+        self.stream = stream or sys.stdout
+        self.on = block_char(self.stream)
+        self.live = None
+        self.rich = None
+        if use_rich:
+            try:
+                from rich.console import Console
+                from rich.live import Live
+                from rich.text import Text
+                self.rich = (Console, Live, Text)
+            except Exception:
+                self.rich = None
+        _enable_vt()
+
+    def start(self):
+        if self.rich:
+            Console, Live, _ = self.rich
+            self.live = Live(console=Console(), refresh_per_second=8,
+                             transient=False)
+            self.live.__enter__()
+        else:
+            self.stream.write("\x1b[2J")
+
+    def render(self, state):
+        lines = []
+        lines += big_text(state.get("word", ""), on=self.on)
+        lines.append("")
+        lines.append(state.get("status", ""))
+        lines.append(state.get("progress", ""))
+        lines.append(state.get("contact", ""))
+        lines.append(state.get("keys", ""))
+        for note in state.get("notes", []):
+            lines.append(note)
+        return lines
+
+    def update(self, state):
+        lines = self.render(state)
+        if self.live is not None:
+            _, _, Text = self.rich
+            self.live.update(Text("\n".join(lines)))
+            return
+        self.stream.write("\x1b[H" + "".join(ln + "\x1b[K\n" for ln in lines) + "\x1b[J")
+        self.stream.flush()
+
+    def stop(self):
+        if self.live is not None:
+            self.live.__exit__(None, None, None)
+            self.live = None
+        else:
+            self.stream.write("\n")
+            self.stream.flush()
+
+    def message(self, text):
+        if self.live is not None:
+            self.live.console.print(text)
+        else:
+            self.stream.write(text + "\n")
+            self.stream.flush()
+
+
+class NullDisplay(Display):
+    """Silent display for tests."""
+
+    def __init__(self):
+        super().__init__(stream=None, use_rich=False)
+        self.messages = []
+        self.states = []
+
+    def start(self):
+        pass
+
+    def update(self, state):
+        self.states.append(dict(state))
+
+    def stop(self):
+        pass
+
+    def message(self, text):
+        self.messages.append(text)
+
+
+# =========================================================================
+# sidecar
+# =========================================================================
+class Sidecar:
+    """The labels' source of truth. Rewritten in full after every event."""
+
+    def __init__(self, path, plan, csv_path, notes=""):
+        self.path = Path(path)
+        self.plan = plan
+        self.data = {
+            "subject":       plan.subject,
+            "started_unix":  float(plan.started_unix),
+            "seed":          int(plan.seed),
+            "cue_period_s":  float(plan.period_s),
+            "jitter_s":      float(plan.jitter_s),
+            "classes":       list(plan.classes),
+            "cues":          [],
+            "pauses":        [],
+            "notes":         notes,
+            # -- beyond the Task 12 spec, for provenance and crash recovery --
+            "recorder_version": RECORDER_VERSION,
+            "csv":              Path(csv_path).name,
+            "sample_rate":      C.SR,
+            "marker_codes":     dict(C.MARKER_CODES),
+            "reps":             plan.reps,
+            "planned_cues":     list(plan.cues),
+            "planned_intervals_s": [round(x, 6) for x in plan.intervals],
+            "pending_ignored":  [],
+            "partial":          True,
+            "port":             plan.port,
+        }
+
+    # -- events ------------------------------------------------------------
+    def add_cue(self, sample, label, t_unix, ignored=False, reason=None):
+        self.data["cues"].append({"sample": int(sample), "label": str(label),
+                                  "t_unix": float(t_unix),
+                                  "ignored": bool(ignored),
+                                  "reason": reason})
+        self.write()
+
+    def mark_ignored(self, index, reason):
+        if 0 <= index < len(self.data["cues"]):
+            cue = self.data["cues"][index]
+            cue["ignored"] = True
+            cue["reason"] = reason if cue["reason"] is None else cue["reason"]
+            return True
+        return False
+
+    def add_pause(self, sample):
+        self.data["pauses"].append({"pause_sample": int(sample),
+                                    "resume_sample": None})
+        self.write()
+
+    def add_resume(self, sample):
+        if self.data["pauses"] and self.data["pauses"][-1]["resume_sample"] is None:
+            self.data["pauses"][-1]["resume_sample"] = int(sample)
+        else:
+            self.data["pauses"].append({"pause_sample": None,
+                                        "resume_sample": int(sample)})
+        self.write()
+
+    def note(self, text):
+        self.data["notes"] = (self.data["notes"] + "; " if self.data["notes"] else "") + text
+        self.write()
+
+    def write(self):
+        # write-then-rename so a crash mid-write cannot truncate the labels
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(self.data, indent=2))
+        os.replace(tmp, self.path)
+
+
+SIDECAR_KEYS = ("subject", "started_unix", "seed", "cue_period_s", "jitter_s",
+                "classes", "cues", "pauses", "notes")
+SIDECAR_CUE_KEYS = ("sample", "label", "t_unix", "ignored", "reason")
+SIDECAR_PAUSE_KEYS = ("pause_sample", "resume_sample")
+
+
+def validate_sidecar(data, spec_keys=SIDECAR_KEYS):
+    """Return the list of Task-12-spec violations (empty == valid)."""
+    bad = [f"missing key {k!r}" for k in spec_keys if k not in data]
+    for i, cue in enumerate(data.get("cues", [])):
+        bad += [f"cue {i}: missing {k!r}" for k in SIDECAR_CUE_KEYS if k not in cue]
+        if "sample" in cue and not isinstance(cue["sample"], int):
+            bad.append(f"cue {i}: sample is {type(cue['sample']).__name__}, want int")
+        if "label" in cue and cue["label"] not in data.get("classes", []):
+            bad.append(f"cue {i}: label {cue.get('label')!r} not in classes")
+    for i, p in enumerate(data.get("pauses", [])):
+        bad += [f"pause {i}: missing {k!r}" for k in SIDECAR_PAUSE_KEYS if k not in p]
+    return bad
+
+
+# =========================================================================
+# session
+# =========================================================================
+class Session:
+    """The cue loop. Every clock, key and board call is injectable."""
+
+    def __init__(self, plan, board, sidecar, display=None, keys=None,
+                 clock=time.monotonic, sleep=time.sleep, now=time.time):
+        self.plan = plan
+        self.board = board
+        self.sidecar = sidecar
+        self.display = display if display is not None else NullDisplay()
+        self.keys = keys if keys is not None else ScriptedKeys({}, clock)
+        self.clock, self.sleep, self.now = clock, sleep, now
+        self.paused = False
+        self.quit = False
+        self.confirm_quit = False
+        self.issued = 0                 # cues fired so far
+        self.pending_ignore = set()     # future cue indices to void
+        self.ignore_reasons = {}        # cue index -> reason
+        self.first_cue_t = None
+        self.pause_total = 0.0
+        self._pause_started = None
+        self._stds = None
+        self._stds_t = None
+        self.log = []
+
+    # -- helpers -----------------------------------------------------------
+    def _mark(self, code):
+        """Sample index first, then the marker: they are one packet apart."""
+        sample = self.board.sample_count()
+        self.board.insert_marker(code)
+        return sample
+
+    def _interval_before(self, index):
+        if index <= 0 or not self.plan.intervals:
+            return self.plan.period_s
+        return self.plan.intervals[min(index - 1, len(self.plan.intervals) - 1)]
+
+    def _eta_s(self, next_due):
+        remaining = self.plan.n_cues - self.issued
+        if remaining <= 0:
+            return 0.0
+        if self.issued >= 2 and self.first_cue_t is not None:
+            # measured, so pauses and any drift are already in the number
+            mean_gap = (self.clock() - self.first_cue_t) / (self.issued - 1)
+        else:
+            mean_gap = self.plan.period_s
+        return max(0.0, next_due - self.clock()) + mean_gap * (remaining - 1)
+
+    def _refresh_stds(self):
+        t = self.clock()
+        if self._stds_t is not None and t - self._stds_t < STD_REFRESH_S:
+            return
+        try:
+            d = self.board.current_data(int(STD_REFRESH_S * C.SR))
+            if d.size:
+                self._stds = np.asarray(d)[C.EMG_COLS].std(axis=1)
+        except Exception:
+            self._stds = None
+        self._stds_t = t
+
+    def _state(self, next_due):
+        done, total = self.issued, self.plan.n_cues
+        frac = done / total if total else 1.0
+        bar = "#" * int(round(20 * frac)) + "-" * (20 - int(round(20 * frac)))
+        if self.paused:
+            status = "*** PAUSED ***   [r] resume"
+        elif self.confirm_quit:
+            status = "quit? press [q] again to confirm, any other key to continue"
+        else:
+            status = f"next cue in {max(0.0, next_due - self.clock()):4.1f} s"
+        elapsed = 0.0 if self.first_cue_t is None else self.clock() - self.first_cue_t
+        std = ("  ".join(f"{s:6.1f}" for s in self._stds)
+               if self._stds is not None else "(no data)")
+        return {
+            # the word appears WITH its marker, never before it: showing
+            # the next cue early would let the subject articulate ahead of
+            # the timestamp everything downstream is anchored to.
+            "word": self.plan.cues[done - 1] if done else "READY",
+            "status": status,
+            "progress": (f"[{bar}] {100 * frac:5.1f}%   {done}/{total} cues   "
+                         f"elapsed {fmt_hms(elapsed)}   eta {fmt_hms(self._eta_s(next_due))}"),
+            "contact": f"ch std uV:  {std}",
+            "keys": "[p] pause   [r] resume   [x] ignore   [q] quit",
+            "notes": self.log[-3:],
+        }
+
+    # -- key handling ------------------------------------------------------
+    def _handle_key(self, key):
+        if self.confirm_quit:
+            self.confirm_quit = False
+            if key in ("q", "y"):
+                self.quit = True
+                self._note("QUIT: session ended by operator (partial)")
+            else:
+                self._note("quit cancelled")
+            return
+        if key == "p" and not self.paused:
+            sample = self._mark(PAUSE_CODE)
+            self.paused = True
+            self._pause_started = self.clock()
+            self.sidecar.add_pause(sample)
+            self._note(f"PAUSE at sample {sample}")
+        elif key == "r" and self.paused:
+            sample = self._mark(RESUME_CODE)
+            self.paused = False
+            if self._pause_started is not None:
+                self.pause_total += self.clock() - self._pause_started
+                self._pause_started = None
+            self.sidecar.add_resume(sample)
+            self._note(f"RESUME at sample {sample}")
+        elif key == "x":
+            self._ignore()
+        elif key == "q":
+            self.confirm_quit = True
+
+    def _ignore(self):
+        """Void the 2 completed cues either side of the press, and the next 2.
+
+        Pressed after cue i completed: i-1, i (already recorded) and i+1, i+2
+        (marked when they fire). Repeated presses union their ranges.
+        """
+        sample = self._mark(IGNORE_CODE)
+        last = self.issued - 1
+        reason = f"operator ignore after cue {last} (sample {sample})"
+        voided = []
+        for idx in (last - 1, last, last + 1, last + 2):
+            if not 0 <= idx < self.plan.n_cues:
+                continue
+            voided.append(idx)
+            self.ignore_reasons.setdefault(idx, reason)
+            if idx <= last:
+                self.sidecar.mark_ignored(idx, reason)
+            else:
+                self.pending_ignore.add(idx)
+        self.sidecar.data["pending_ignored"] = sorted(self.pending_ignore)
+        self.sidecar.write()
+        self._note("IGNORE: voided cues " + (", ".join(map(str, voided)) or "(none)"))
+        return voided
+
+    def _note(self, text):
+        self.log.append(text)
+        self.display.message(text)
+
+    # -- main loop ---------------------------------------------------------
+    def run(self):
+        self.display.start()
+        next_due = self.clock() + LEAD_IN_S
+        try:
+            while self.issued < self.plan.n_cues and not self.quit:
+                while not self.quit:
+                    key = self.keys.get()
+                    if key:
+                        self._handle_key(key)
+                        if self.paused:
+                            next_due = None
+                        elif next_due is None:
+                            # one full interval of settling after a resume
+                            next_due = self.clock() + self._interval_before(self.issued)
+                    self._refresh_stds()
+                    self.display.update(self._state(next_due if next_due is not None
+                                                    else self.clock()))
+                    if next_due is not None and self.clock() >= next_due:
+                        break
+                    self.sleep(POLL_S if next_due is None
+                               else max(0.0, min(POLL_S, next_due - self.clock())))
+                if self.quit:
+                    break
+                i = self.issued
+                ignored = i in self.pending_ignore
+                sample = self._mark(cue_code(self.plan.classes.index(self.plan.cues[i])))
+                t_unix = self.now()
+                self.sidecar.add_cue(sample, self.plan.cues[i], t_unix,
+                                     ignored=ignored,
+                                     reason=self.ignore_reasons.get(i))
+                self.pending_ignore.discard(i)
+                self.sidecar.data["pending_ignored"] = sorted(self.pending_ignore)
+                self.issued += 1
+                if self.first_cue_t is None:
+                    self.first_cue_t = self.clock()
+                next_due = self.clock() + self._interval_before(self.issued)
+                if hasattr(self.keys, "on_cue_done"):
+                    self.keys.on_cue_done(i)
+        finally:
+            self.display.stop()
+            if self.paused:
+                self.sidecar.note("session ended while paused")
+        self.sidecar.data["partial"] = self.issued < self.plan.n_cues
+        self.sidecar.write()
+        return self.issued
+
+
+# =========================================================================
+# contact / flow check
+# =========================================================================
+def contact_check(board, sleep=time.sleep, seconds=CONTACT_CHECK_S, out=print):
+    """Refuse to cue until data flows and no channel is flat or railed."""
+    c0 = board.sample_count()
+    sleep(seconds)
+    c1 = board.sample_count()
+    n = int(seconds * C.SR)
+    d = np.asarray(board.current_data(n), dtype=float)
+    problems = []
+    if c1 <= c0:
+        problems.append(f"no data flowing: sample count stuck at {c1}")
+    elif c1 - c0 < 0.5 * n:
+        problems.append(f"stream too slow: {c1 - c0} samples in {seconds:.0f}s "
+                        f"(expected ~{n})")
+    stds = means = np.zeros(C.N_CH)
+    if d.size:
+        emg = d[C.EMG_COLS]
+        stds, means = emg.std(axis=1), emg.mean(axis=1)
+    out(f"  samples in {seconds:.0f}s: {c1 - c0} (expected ~{n})")
+    out(f"  {'ch':>3} {'std uV':>10} {'mean mV':>10}   verdict")
+    for ch in range(C.N_CH):
+        verdict = "ok"
+        if stds[ch] < C.QC_FLAT_UV:
+            verdict = "FLAT (no contact)"
+            problems.append(f"ch{ch + 1} flat: std {stds[ch]:.2f} uV < {C.QC_FLAT_UV}")
+        elif abs(means[ch]) > RAIL_MEAN_UV:
+            verdict = "RAILED"
+            problems.append(f"ch{ch + 1} railed: DC {means[ch] / 1000:.0f} mV")
+        elif abs(means[ch]) > NEAR_RAIL_MEAN_UV:
+            verdict = "near rail (warn)"
+        out(f"  {ch + 1:>3} {stds[ch]:10.2f} {means[ch] / 1000:10.1f}   {verdict}")
+    return (not problems), problems, stds
+
+
+# =========================================================================
+# end-of-session cross-check
+# =========================================================================
+def marker_column(path):
+    """Nonzero (row index, code) pairs straight out of the written CSV."""
+    df = pd.read_csv(path, sep="\t", header=None, comment="%", skip_blank_lines=True)
+    d = df.dropna(how="all").values
+    m = d[:, C.MARK_COL]
+    idx = np.flatnonzero(m != 0)
+    return idx, m[idx]
+
+
+def cross_check(csv_path, sidecar_data, out=print):
+    """Reload the finished CSV and confirm it agrees with the sidecar.
+
+    PASS requires the number *and order* of cue-range markers in the CSV to
+    match the cues the sidecar says were issued. min_seconds=0 because a
+    partial or self-test session is legitimately short; the fragment guard is
+    for the analysis path, not for a file we just wrote.
+    """
+    n_classes = len(sidecar_data["classes"])
+    ok, lines = True, []
+    try:
+        rec = read_brainflow_csv(csv_path, min_seconds=0.0)
+    except Exception as e:
+        out(f"CROSS-CHECK FAIL: io_brainflow rejected the CSV: {e}")
+        return False
+    idx, codes = marker_column(csv_path)
+    cue_rows = [(i, v) for i, v in zip(idx, codes) if is_cue_code(v, n_classes)]
+    ctrl = [(i, v) for i, v in zip(idx, codes) if float(v) in CONTROL_CODES]
+    issued = sidecar_data["cues"]
+
+    lines.append(f"  file          {Path(csv_path).name}  "
+                 f"{rec.duration_s:.1f}s  {rec.n} samples  "
+                 f"{rec.packet_drops} packet drops")
+    lines.append(f"  cue markers   CSV {len(cue_rows)}  sidecar {len(issued)}")
+    if len(cue_rows) != len(issued):
+        ok = False
+        lines.append("  ^^ MISMATCH: marker channel and sidecar disagree")
+
+    csv_labels = [sidecar_data["classes"][class_from_code(v)]
+                  if 0 <= class_from_code(v) < n_classes else "?"
+                  for _, v in cue_rows]
+    side_labels = [c["label"] for c in issued]
+    if csv_labels != side_labels:
+        ok = False
+        first = next((k for k in range(min(len(csv_labels), len(side_labels)))
+                      if csv_labels[k] != side_labels[k]), min(len(csv_labels), len(side_labels)))
+        lines.append(f"  ^^ MISMATCH: labels differ from cue {first}")
+    else:
+        lines.append("  labels        identical in both, in order")
+
+    if cue_rows and len(cue_rows) == len(issued):
+        resid = np.array([r for r, _ in cue_rows]) - np.array([c["sample"] for c in issued])
+        off = float(np.median(resid))
+        scatter = float(np.max(np.abs(resid - off))) if resid.size else 0.0
+        lines.append(f"  sample anchor CSV row - sidecar sample: median {off:+.0f}, "
+                     f"max deviation {scatter:.0f} samples "
+                     f"({'marker lands after the count was read' if off else 'exact'})")
+        if scatter > 3:
+            lines.append("  ^^ WARN: markers wander from the reported samples "
+                         "(> 1 packet); labels still come from the sidecar")
+    if ctrl:
+        names = {PAUSE_CODE: "PAUSE", RESUME_CODE: "RESUME", IGNORE_CODE: "IGNORE"}
+        counts = {n: sum(1 for _, v in ctrl if names.get(float(v)) == n) for n in names.values()}
+        lines.append(f"  control       {counts} (never cues; codes >= 90)")
+    n_ign = sum(1 for c in issued if c["ignored"])
+    lines.append(f"  ignored cues  {n_ign} of {len(issued)}")
+    if rec.packet_drops:
+        lines.append(f"  ^^ WARN: {rec.packet_drops} packet drops in this recording")
+
+    for ln in lines:
+        out(ln)
+    out(f"CROSS-CHECK {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        out("  *** RE-RECORD THIS SESSION. The label record is not trustworthy: "
+            "the marker channel and the sidecar do not agree. ***")
+    return ok
+
+
+# =========================================================================
+# interview
+# =========================================================================
+def ask(prompt, default=None, cast=str, valid=None, input_fn=input):
+    while True:
+        shown = f"{prompt} [{default}]: " if default is not None else f"{prompt}: "
+        raw = input_fn(shown).strip()
+        if not raw:
+            if default is None:
+                print("  required."); continue
+            return default if not isinstance(default, str) else cast(default)
+        try:
+            val = cast(raw)
+        except Exception as e:
+            print(f"  not valid: {e}"); continue
+        if valid and not valid(val):
+            print("  out of range."); continue
+        return val
+
+
+def interview(args, input_fn=input, out=print):
+    """Collect the session parameters; returns a dict, no side effects."""
+    subject = args.subject or ask("Subject name", None, str, input_fn=input_fn)
+    while not subject.strip():
+        subject = ask("Subject name", None, str, input_fn=input_fn)
+    subject = subject.strip()
+
+    default_classes = args.classes or ",".join(C.CLASSES)
+    raw = ask("Words/classes to record (comma-separated)", default_classes,
+              str, input_fn=input_fn)
+    classes = [w.strip() for w in raw.split(",") if w.strip()]
+    if not classes:
+        raise SystemExit("no classes given")
+    if len(classes) != len(set(classes)):
+        raise SystemExit(f"duplicate class in {classes}")
+    if len(classes) == 1:
+        out("")
+        out("  " + "!" * 68)
+        out("  !!  WARNING: single-class session. This is exactly the recording")
+        out("  !!  pattern that produced the confound in docs/DATA_AUDIT.md:")
+        out("  !!  with one digit per session a classifier reaches 100 % from")
+        out("  !!  electrode DC offsets alone and learns nothing about speech.")
+        out("  !!  Record interleaved classes unless you have a specific reason.")
+        out("  " + "!" * 68)
+        out("")
+
+    reps   = ask("Repetitions per class", args.reps or DEFAULT_REPS, int,
+                 lambda v: v > 0, input_fn=input_fn)
+    period = ask("Cue period seconds", args.period or C.CUE_PERIOD_S, float,
+                 lambda v: v > 0, input_fn=input_fn)
+    jitter = ask("Inter-cue jitter +/- seconds",
+                 DEFAULT_JITTER_S if args.jitter is None else args.jitter,
+                 float, lambda v: 0 <= v < period, input_fn=input_fn)
+
+    port = args.port
+    if port is None:
+        found = list_serial_ports()
+        default_port = found[0] if found else ""
+        out(f"  serial ports found: {', '.join(found) if found else '(none)'}")
+        port = ask("Serial port", default_port or None, str, input_fn=input_fn)
+
+    day = datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d")
+    default_out = Path(args.outdir) if args.outdir else \
+        Path(C.DATA_ROOT) / f"{subject}_interleaved" / day
+    outdir = Path(ask("Output directory", str(default_out), str, input_fn=input_fn))
+    return dict(subject=subject, classes=classes, reps=reps, period=period,
+                jitter=jitter, port=port, outdir=outdir)
+
+
+def confirm_start(plan, outdir, input_fn=input, out=print):
+    out("")
+    out("=" * 72)
+    out(f"  subject     {plan.subject}")
+    out(f"  classes     {', '.join(plan.classes)}")
+    out(f"  plan        {plan.describe()}")
+    out(f"  seed        {plan.seed}  (session start time)")
+    out(f"  port        {plan.port}")
+    out(f"  output      {outdir}")
+    out(f"  markers     cue = {CUE_BASE:.0f}+k, pause {PAUSE_CODE:.0f}, "
+        f"resume {RESUME_CODE:.0f}, ignore {IGNORE_CODE:.0f}")
+    out("=" * 72)
+    out("  first 8 cues: " + " ".join(plan.cues[:8]) + (" ..." if plan.n_cues > 8 else ""))
+    out("")
+    return input_fn('  type "start" to begin (anything else aborts): ').strip().lower() == "start"
+
+
+# =========================================================================
+# virtual clock (tests and --selftest --fast)
+# =========================================================================
+class VirtualClock:
+    """Monotonic clock whose only way forward is sleep(); makes tests instant."""
+
+    MIN_TICK = 1e-3
+
+    def __init__(self, t0=1000.0, unix0=1.7e9):
+        self.t = float(t0)
+        self.unix0 = float(unix0)
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += max(float(seconds), self.MIN_TICK)
+
+    def now(self):
+        return self.unix0 + (self.t - 1000.0)
+
+
+# =========================================================================
+# entry points
+# =========================================================================
+def paths_for(outdir, subject, started_unix):
+    stamp = datetime.fromtimestamp(started_unix).strftime("%Y-%m-%d_%H%M%S")
+    csv = Path(outdir) / f"{subject}_{stamp}.csv"
+    return csv, csv.with_suffix(".cues.json")
+
+
+def run_session(plan, board, csv_path, sidecar_path, display, keys,
+                clock=time.monotonic, sleep=time.sleep, now=time.time,
+                out=print, check_contact=True, notes=""):
+    """Prepare -> stream -> contact check -> cue loop -> cross-check."""
+    board.prepare()
+    board.start(csv_path,
+                num_samples=max(450000, int(plan.est_duration_s * C.SR * 1.5)))
+    sidecar = Sidecar(sidecar_path, plan, csv_path, notes=notes)
+    sidecar.write()
+    ok = True
+    try:
+        if check_contact:
+            out("\nsignal check (5 s) - per-channel std is a crude contact proxy:")
+            ok, problems, _ = contact_check(board, sleep=sleep, out=out)
+            if not ok:
+                out("\nCONTACT CHECK FAILED:")
+                for p in problems:
+                    out(f"  - {p}")
+                out("Refusing to cue. Fix the electrodes and run again.")
+                sidecar.note("aborted: contact check failed")
+                return None, False
+            out("  contact check PASSED\n")
+        session = Session(plan, board, sidecar, display=display, keys=keys,
+                          clock=clock, sleep=sleep, now=now)
+        issued = session.run()
+    finally:
+        board.stop()
+        board.release()
+    out("")
+    out(f"session finished: {issued}/{plan.n_cues} cues issued"
+        + ("  (PARTIAL - operator quit early)" if issued < plan.n_cues else ""))
+    n_ign = sum(1 for c in sidecar.data["cues"] if c["ignored"])
+    out(f"  ignored cues: {n_ign}   pauses: {len(sidecar.data['pauses'])}")
+    out(f"  csv:     {csv_path}")
+    out(f"  sidecar: {sidecar_path}")
+    bad = validate_sidecar(sidecar.data)
+    if bad:
+        out("  SIDECAR INVALID: " + "; ".join(bad))
+    out("")
+    passed = cross_check(csv_path, sidecar.data, out=out)
+    return sidecar, (passed and not bad)
+
+
+def selftest(args, out=print):
+    """30 s FakeBoard session: 6 cues, one pause, one ignore, cross-check."""
+    outdir = Path(args.outdir) if args.outdir else \
+        Path(tempfile.mkdtemp(prefix="recorder_selftest_"))
+    if args.fast:
+        vc = VirtualClock(unix0=time.time())
+        clock, sleep, now = vc, vc.sleep, vc.now
+    else:
+        clock, sleep, now = time.monotonic, time.sleep, time.time
+    started = now()
+    seed = int(started)
+    # 3 classes x 2 reps is the 30 s default; --classes/--reps make it as long
+    # as a real session, which is how you rehearse a protocol without a Cyton.
+    classes = ([w.strip() for w in args.classes.split(",") if w.strip()]
+               if args.classes else ["Zero", "One", "Two"])
+    plan = make_plan("selftest", classes, args.reps or 2,
+                     args.period or C.CUE_PERIOD_S,
+                     DEFAULT_JITTER_S if args.jitter is None else args.jitter,
+                     seed, started, port="FakeBoard")
+    csv_path, sidecar_path = paths_for(outdir, plan.subject, started)
+    plan.csv_path = csv_path
+    board = FakeBoard(clock=clock, now=now, seed=seed)
+    # after cue 1: pause, resume 3 s later.  after cue 3: ignore.
+    keys = ScriptedKeys({1: [("p", 0.2), ("r", 3.0)], 3: [("x", 0.2)]}, clock)
+    out(f"--selftest: FakeBoard, {plan.describe()}")
+    out(f"  clock: {'virtual' if args.fast else 'real time (~35 s)'}")
+    out(f"  output dir: {outdir}")
+    display = NullDisplay() if args.quiet else Display(use_rich=not args.no_rich)
+    sidecar, ok = run_session(plan, board, csv_path, sidecar_path, display, keys,
+                             clock=clock, sleep=sleep, now=now, out=out,
+                             notes="scripts/recorder.py --selftest (FakeBoard)")
+    if sidecar is None:
+        return 1
+    voided = [c["label"] for c in sidecar.data["cues"] if c["ignored"]]
+    out(f"  keys pressed: {keys.pressed}   ignored cue labels: {voided}")
+    return 0 if ok else 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--selftest", action="store_true",
+                    help="run a FakeBoard session end to end; no hardware")
+    ap.add_argument("--fast", action="store_true",
+                    help="--selftest on a virtual clock (instant)")
+    ap.add_argument("--quiet", action="store_true", help="no live UI")
+    ap.add_argument("--no-rich", action="store_true", help="force plain ANSI UI")
+    ap.add_argument("--subject", default=None)
+    ap.add_argument("--classes", default=None, help="comma-separated")
+    ap.add_argument("--reps", type=int, default=None)
+    ap.add_argument("--period", type=float, default=None)
+    ap.add_argument("--jitter", type=float, default=None)
+    ap.add_argument("--port", default=None)
+    ap.add_argument("--outdir", default=None)
+    ap.add_argument("--notes", default="", help="free text stored in the sidecar")
+    args = ap.parse_args(argv)
+
+    if args.selftest:
+        return selftest(args)
+
+    cfg = interview(args)
+    started = time.time()
+    seed = int(started)
+    plan = make_plan(cfg["subject"], cfg["classes"], cfg["reps"], cfg["period"],
+                     cfg["jitter"], seed, started, port=cfg["port"])
+    csv_path, sidecar_path = paths_for(cfg["outdir"], plan.subject, started)
+    plan.csv_path = csv_path
+    if not confirm_start(plan, cfg["outdir"]):
+        print("aborted.")
+        return 1
+    try:
+        board = BoardIO(cfg["port"])
+    except Exception as e:
+        print(f"could not open the board on {cfg['port']!r}: {e}")
+        return 1
+    keys = KeyReader()
+    display = Display(use_rich=not args.no_rich)
+    try:
+        _, ok = run_session(plan, board, csv_path, sidecar_path, display, keys,
+                            out=print, notes=args.notes)
+    finally:
+        keys.close()
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

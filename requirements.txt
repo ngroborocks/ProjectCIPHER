@@ -7,3 +7,9 @@ matplotlib>=3.8
 # deep model (RTX 5090 needs CUDA 12.8 wheels):
 #   pip install torch --index-url https://download.pytorch.org/whl/cu128
 torch>=2.7
+
+# recording only (scripts/recorder.py); the analysis pipeline and the
+# test suite never import it:
+brainflow>=5.10
+#   optional extras for the recorder UI / port detection:
+#   pip install rich pyserial

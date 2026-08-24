@@ -59,6 +59,20 @@ CLASSES     = ["Zero", "One", "Two", "Three", "Four",
                "Five", "Six", "Seven", "Eight", "Nine"]
 CLASS_IDX   = {c: i for i, c in enumerate(CLASSES)}
 
+# ---- recording markers (scripts/recorder.py) -----------------------------
+# Codes written to the BrainFlow marker channel by the new cued recorder.
+# A cue for class k (0-based, index into the session's own class list) is
+# CUE_BASE + k, i.e. 1..n_classes. Everything >= 90 is a CONTROL event and is
+# never a cue: the legacy pipeline treats any nonzero marker as a cue, so
+# marker_repair/dataset must filter these out (Task 12). The sidecar JSON
+# written next to each CSV is the source of truth for labels.
+MARKER_CODES = {
+    "CUE_BASE": 1.0,     # cue for class k -> CUE_BASE + k
+    "PAUSE":   90.0,     # operator paused cueing (stream keeps running)
+    "RESUME":  91.0,     # cueing resumed
+    "IGNORE":  92.0,     # operator flagged the surrounding cues as bad
+}
+
 # ---- data layout ---------------------------------------------------------
 # Root containing <Subject>_Recording*/ trees of BrainFlow CSVs.
 DATA_ROOT   = Path(os.environ.get("CIPHER_DATA", Path.home() / "Desktop" / "Recordingsall"))
