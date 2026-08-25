@@ -1986,16 +1986,22 @@ def gui_interview(args, root=None):
     return result["cfg"]
 
 
+# Sessions default to the project's own data/ folder. This file is
+# scripts/recorder.py, so parents[1] is the repo root; the default is therefore
+# <repo>/data no matter what the current working directory is. CIPHER_DATA still
+# overrides it for operators who keep their recordings somewhere else.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DATA_ROOT = REPO_ROOT / "data"
+
+
 def data_root_or_fallback():
-    """(root, warn): where sessions are written. Loud ./recordings/ fallback
-    when CIPHER_DATA is unset, so a session is never silently dropped into a
-    home-dir default (config.DATA_ROOT's silent fallback is wrong for recording)."""
+    """(root, warn): where sessions are written. CIPHER_DATA wins if set;
+    otherwise sessions land in the project's own data/ folder (DEFAULT_DATA_ROOT)
+    -- a stable, intentional default, so warn is None either way."""
     root = os.environ.get("CIPHER_DATA")
     if root:
         return Path(root), None
-    warn = ("CIPHER_DATA is not set - saving under ./recordings/. Set CIPHER_DATA "
-            "to your Recordings folder so this session lands with the rest of the data.")
-    return Path("recordings").resolve(), warn
+    return DEFAULT_DATA_ROOT, None
 
 
 def make_session_dir(subject, setname, started_unix, data_root=None):
@@ -2004,8 +2010,9 @@ def make_session_dir(subject, setname, started_unix, data_root=None):
         <root>/<subject>_interleaved/<YYYY-MM-DD>/<setname>_<HHMM>/
 
     A '_2', '_3' ... suffix is added if another session already started this
-    minute, so two sessions never collide. Returns (outdir, warn) where warn is
-    the CIPHER_DATA-unset message (also copied into the sidecar notes) or None.
+    minute, so two sessions never collide. Returns (outdir, warn); warn is an
+    optional message for callers to surface (currently always None -- the
+    default data root needs no warning).
     """
     warn = None
     if data_root is None:

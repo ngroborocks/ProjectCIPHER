@@ -1,4 +1,6 @@
 cache/
+data/
+recordings/
 results/
 .venv/
 __pycache__/

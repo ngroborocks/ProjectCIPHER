@@ -408,15 +408,17 @@ def test_session_dir_has_subject_date_setname_and_is_unique(tmp_path):
     assert w1 is None and w2 is None                 # data_root given -> no warning
 
 
-def test_session_dir_falls_back_to_recordings_with_a_warning(tmp_path, monkeypatch):
-    """(h') with CIPHER_DATA unset the dir drops under ./recordings/ and a loud
-    warning is returned (main copies it into the sidecar notes)."""
+def test_session_dir_defaults_to_project_data_dir_without_a_warning(tmp_path, monkeypatch):
+    """(h') with CIPHER_DATA unset the session defaults into the project's own
+    data/ folder (DEFAULT_DATA_ROOT) and no warning is raised -- it is a stable,
+    intentional default, not the old CWD-relative ./recordings/ fallback."""
     monkeypatch.delenv("CIPHER_DATA", raising=False)
-    monkeypatch.chdir(tmp_path)
+    fake_root = tmp_path / "data"                     # don't touch the real data/
+    monkeypatch.setattr(recorder, "DEFAULT_DATA_ROOT", fake_root)
     d, warn = recorder.make_session_dir("omar", "words", 1_700_000_000.0)
-    assert "recordings" in d.parts
+    assert fake_root in d.parents                     # lands under the project data root
     assert "omar_interleaved" in d.parts and d.name.startswith("words_")
-    assert warn and "CIPHER_DATA" in warn
+    assert warn is None
     assert d.exists()
 
 
