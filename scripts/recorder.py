@@ -120,6 +120,27 @@ GUI_CHAR_FRAC     = 0.6       # bold glyph advance width as a fraction of font p
 GUI_CROSS_FRAC    = 0.045     # fixation-cross half-length as a fraction of height
 GUI_TOAST_S       = 1.8       # how long an [x]/pause/resume toast stays up
 GUI_BAR_CAP_UV    = 50.0      # contact-gate bar reaches full width at this std
+GUI_FLASH_S       = 0.6       # a hidden-but-failing gate bar flashes this long once un-hidden
+HELP_AUTO_CLOSE_S = 5.0       # the H hotkey overlay self-closes so no cue is missed under it
+
+# One-line hint shown at the bottom of every GUI screen, and the full legend the
+# H/? overlay lists. Display only: none of these keys touch acquisition, the CSV,
+# the sidecar, the contact-gate verdict, or the cue clock.
+HINT_LINE = ("H help · P pause · R resume · X void ±2 · "
+             "1-8 hide/show ch · 0 all · Esc quit")
+HOTKEYS = [
+    ("H  or  ?", "this help (cueing continues underneath; auto-closes in 5 s)"),
+    ("P", "pause cueing (marker 90)"),
+    ("R", "resume cueing (marker 91)"),
+    ("X", "void the two cues either side of now (marker 92)"),
+    ("1 - 8", "hide / show that channel's contact bar (display only)"),
+    ("0", "show every channel again"),
+    ("Q  or  Esc", "quit (press again to confirm)"),
+]
+GATE_HOTKEYS = [   # only meaningful on the pre-cue contact gate
+    ("Start", "begin the session (enabled only when all 8 channels pass)"),
+    ("Start anyway", "override a failing contact check and record regardless"),
+]
 
 # ---- marker codes (from config; never hard-coded here) -------------------
 CUE_BASE    = C.MARKER_CODES["CUE_BASE"]
@@ -698,6 +719,114 @@ def channel_passes(std, mean):
     return std >= C.QC_FLAT_UV and abs(mean) <= RAIL_MEAN_UV
 
 
+def gate_ok(stds, means):
+    """True iff every channel passes -- the sole Start-enable condition on the
+    gate. Pure and visibility-blind: hiding a bar (ChannelView) is display only
+    and can never change this verdict, which is exactly what keeps a hidden
+    failing channel a real blocker rather than a silently-excused one."""
+    return all(channel_passes(stds[ch], means[ch]) for ch in range(len(stds)))
+
+
+def help_overlay_text(rows):
+    """Body for the H/? overlay: a title, one line per (key, description) row,
+    and the note that cueing keeps running underneath so the operator is not
+    fooled into thinking the session paused."""
+    body = "\n".join(f"{k:>13}   {d}" for k, d in rows)
+    return ("HOTKEYS\n\n" + body +
+            f"\n\n(any key closes · auto-closes in {int(HELP_AUTO_CLOSE_S)} s "
+            "so no cue is missed)")
+
+
+class ChannelView:
+    """Display-only show/hide state for the per-channel contact bars.
+
+    Keys '1'..'8' flip one channel's bar, '0' restores all. Nothing here feeds
+    the gate's pass/fail logic (contact_problems / channel_passes / gate_ok) --
+    a hidden channel is invisible, not excused. `reveal_blockers` un-hides (and
+    briefly flashes) any hidden channel that is failing, so an invisible bar can
+    never quietly block Start. Pure, so it is unit-tested with no window.
+    """
+
+    def __init__(self, n=C.N_CH):
+        self.n = int(n)
+        self.hidden = set()
+        self.flash_until = {}          # channel -> clock time the flash ends
+
+    def handle_key(self, key):
+        """Consume '0'..'8'; return True iff `key` was a visibility key."""
+        if key == "0":
+            self.hidden.clear()
+            return True
+        if isinstance(key, str) and key in "12345678":
+            ch = int(key) - 1
+            if 0 <= ch < self.n:
+                self.hidden.symmetric_difference_update({ch})   # flip membership
+            return True
+        return False
+
+    def is_hidden(self, ch):
+        return ch in self.hidden
+
+    def unhide(self, ch, now=0.0, flash_s=0.0):
+        """Force a channel visible and arm its flash."""
+        self.hidden.discard(ch)
+        if flash_s > 0.0:
+            self.flash_until[ch] = now + flash_s
+
+    def reveal_blockers(self, passes, now=0.0, flash_s=0.0):
+        """Un-hide + flash every hidden channel that is failing (blocks Start).
+
+        `passes[ch]` is that channel's gate verdict; passing hidden channels are
+        left hidden. Returns the channels revealed, low index first.
+        """
+        revealed = []
+        for ch in range(self.n):
+            if ch in self.hidden and ch < len(passes) and not passes[ch]:
+                self.unhide(ch, now, flash_s)
+                revealed.append(ch)
+        return revealed
+
+    def is_flashing(self, ch, now):
+        return self.flash_until.get(ch, 0.0) > now
+
+
+class HelpOverlay:
+    """The H / ? hotkey legend. Non-modal on purpose: opening it never pauses the
+    cue loop, so it self-closes after `auto_close_s` to guarantee no cue is missed
+    while it is up; any key also closes it. Pure state, unit-tested with no window.
+    """
+
+    def __init__(self, auto_close_s=HELP_AUTO_CLOSE_S):
+        self.open = False
+        self.auto_close_s = float(auto_close_s)
+        self._close_at = None
+
+    def toggle(self, now):
+        if self.open:
+            self.close()
+        else:
+            self.open = True
+            self._close_at = now + self.auto_close_s
+
+    def close(self):
+        self.open = False
+        self._close_at = None
+
+    def on_key(self):
+        """Any key while the overlay is up just closes it (and is swallowed).
+        Returns True iff a key was consumed by closing."""
+        if self.open:
+            self.close()
+            return True
+        return False
+
+    def tick(self, now):
+        """Auto-close once the timer elapses; returns True while still open."""
+        if self.open and self._close_at is not None and now >= self._close_at:
+            self.close()
+        return self.open
+
+
 class GuiKeys:
     """Key source fed by tkinter key bindings; drains like KeyReader/ScriptedKeys.
 
@@ -779,17 +908,47 @@ class TkDisplay:
                                        fill="#666", width=cw)
         self.i_cross_v = c.create_line(self.cx, self.cy - cs, self.cx, self.cy + cs,
                                        fill="#666", width=cw)
-        self.i_bottom = c.create_text(W // 2, H - int(H * 0.03), text="",
+        self.i_bottom = c.create_text(W // 2, int(H * 0.90), text="",
                                       fill="#7a7a7a", font=self.mono_font)
         self.i_toast = c.create_text(W // 2, int(H * 0.72), text="",
                                      fill="#ffd24d", font=self.small_font)
-        for it in (self.i_cross_h, self.i_cross_v, self.i_toast):
+        # per-channel contact strip (keys 1-8 hide/show a bar; 0 shows all). Each
+        # slot is (bg rect, fill rect, number label, x, baseline, height, width).
+        self.strip = []
+        sh = int(H * 0.055)
+        sw = int(W * 0.6 / C.N_CH)
+        sx0 = (W - sw * C.N_CH) // 2
+        sy = int(H * 0.86)
+        for ch in range(C.N_CH):
+            x = sx0 + ch * sw
+            bg = c.create_rectangle(x + 3, sy - sh, x + sw - 3, sy,
+                                    outline="#333", fill="#141414")
+            fg = c.create_rectangle(x + 3, sy, x + sw - 3, sy, outline="",
+                                    fill="#3aa76d")
+            lab = c.create_text(x + sw // 2, sy + int(H * 0.022), text=str(ch + 1),
+                                fill="#9a9a9a", font=self.small_font)
+            self.strip.append((bg, fg, lab, x, sy, sh, sw))
+        # persistent one-line hotkey hint, on every screen
+        self.i_hint = c.create_text(W // 2, int(H * 0.965), text=HINT_LINE,
+                                    fill="#7a7a7a", font=self.mono_font)
+        # translucent H/? overlay (stipple fakes alpha on a plain canvas)
+        self.i_help_bg = c.create_rectangle(0, 0, W, H, fill="#000000",
+                                            stipple="gray50", outline="")
+        self.i_help_txt = c.create_text(W // 2, H // 2, justify="center",
+                                        fill="#eaeaea", font=self.mono_font,
+                                        text=help_overlay_text(HOTKEYS))
+        for it in (self.i_cross_h, self.i_cross_v, self.i_toast,
+                   self.i_help_bg, self.i_help_txt):
             self._hide(it)
 
     def _bind_keys(self):
-        for k in ("p", "r", "x", "q", "y"):
+        for k in ("p", "r", "x", "q", "y", "h"):
             self.root.bind(f"<KeyPress-{k}>", lambda e, kk=k: self.keys.push(kk))
             self.root.bind(f"<KeyPress-{k.upper()}>", lambda e, kk=k: self.keys.push(kk))
+        # 1-8 hide/show a channel, 0 shows all (display only); ? is help too.
+        for d in "012345678":
+            self.root.bind(f"<KeyPress-{d}>", lambda e, kk=d: self.keys.push(kk))
+        self.root.bind("<KeyPress-question>", lambda e: self.keys.push("?"))
         # Escape is the clean [q] path: first press asks to confirm, second quits.
         self.root.bind("<Escape>", lambda e: self.keys.push("q"))
         self.root.focus_set()
@@ -850,11 +1009,39 @@ class TkDisplay:
             self._show(self.i_cross_h)
             self._show(self.i_cross_v)
         stds = state.get("stds")
+        hidden = set(state.get("hidden") or [])
+        for ch, (bg, fg, lab, x, sy, sh, sw) in enumerate(self.strip):
+            self._show(bg)
+            self._show(lab)
+            if ch in hidden:
+                # collapse to a thin gray stub that still shows the number, so the
+                # operator sees the channel exists and can bring it back with 1-8.
+                c.coords(bg, x + 3, sy - max(3, sh // 10), x + sw - 3, sy)
+                c.itemconfigure(bg, fill="#2a2a2a", outline="#333")
+                c.itemconfigure(lab, fill="#666")
+                self._hide(fg)
+            else:
+                c.coords(bg, x + 3, sy - sh, x + sw - 3, sy)
+                c.itemconfigure(bg, fill="#141414", outline="#333")
+                c.itemconfigure(lab, fill="#9a9a9a")
+                s = stds[ch] if stds else 0.0
+                frac = min(1.0, s / GUI_BAR_CAP_UV) if stds else 0.0
+                c.coords(fg, x + 3, sy - int(sh * frac), x + sw - 3, sy)
+                self._show(fg)
         if stds:
-            txt = "   ".join(f"ch{i + 1}:{s:5.1f}" for i, s in enumerate(stds))
+            txt = "   ".join((f"ch{i + 1} --" if i in hidden
+                              else f"ch{i + 1}:{stds[i]:5.1f}")
+                             for i in range(len(stds)))
         else:
             txt = "contact: (no data yet)"
         c.itemconfigure(self.i_bottom, text=txt)
+        self._show(self.i_hint)
+        if state.get("help_open"):
+            self._show(self.i_help_bg)
+            self._show(self.i_help_txt)
+        else:
+            self._hide(self.i_help_bg)
+            self._hide(self.i_help_txt)
         if time.monotonic() > self._toast_until:
             self._hide(self.i_toast)
         self._pump()
@@ -888,8 +1075,12 @@ class TkDisplay:
         """Final screen: the output path, prominent. Blocks until a key/click."""
         c, W, H = self.canvas, self.W, self.H
         self._reveal("")                         # cursor back for reading/closing
-        for it in (self.i_word, self.i_cross_h, self.i_cross_v):
+        for it in (self.i_word, self.i_cross_h, self.i_cross_v, self.i_bottom):
             self._hide(it)
+        for (bg, fg, lab, x, sy, sh, sw) in self.strip:   # the live monitor is done
+            for it in (bg, fg, lab):
+                self._hide(it)
+        self._show(self.i_hint)                  # keep the one-line hint present
         title = "Session saved" if ok else "Session complete - CROSS-CHECK FAILED"
         c.create_text(W // 2, int(H * 0.22), text=title,
                       fill=("#8fdc8f" if ok else "#ff6"), font=self.big_font)
@@ -925,6 +1116,11 @@ class TkDisplay:
         tk = self._tk
         c, W, H = self.canvas, self.W, self.H
         self._reveal("")                         # cursor visible: there are buttons
+        gview = ChannelView()                    # display-only 1-8 / 0 hide-show
+        gov = HelpOverlay()                       # display-only H / ? legend
+        for (bg, fg, lab, x, sy, sh, sw) in self.strip:   # the session strip is not
+            for it in (bg, fg, lab):                       # this screen's monitor
+                self._hide(it)
         flags = {"start": False, "override": False, "ok": False}
 
         def _start():
@@ -946,16 +1142,16 @@ class TkDisplay:
         rows = []
         for ch in range(C.N_CH):
             y = top + ch * rowh
-            c.create_text(barx - int(W * 0.015), y, text=f"ch{ch + 1}", anchor="e",
-                          fill="#cccccc", font=self.small_font)
+            lbl = c.create_text(barx - int(W * 0.015), y, text=f"ch{ch + 1}",
+                                anchor="e", fill="#cccccc", font=self.small_font)
             bg = c.create_rectangle(barx, y - rowh * 0.30, barx + barw,
                                     y + rowh * 0.30, outline="#444", fill="#111")
             fg = c.create_rectangle(barx, y - rowh * 0.30, barx,
                                     y + rowh * 0.30, outline="", fill="#a33")
             val = c.create_text(barx + barw + int(W * 0.02), y, anchor="w",
                                 text="", fill="#cccccc", font=self.small_font)
-            items += [bg, fg, val]
-            rows.append((fg, val, y, rowh))
+            items += [lbl, bg, fg, val]
+            rows.append((lbl, bg, fg, val, y, rowh))
         btn_start = tk.Button(self.root, text="Start", width=14, state="disabled",
                               command=_start, font=self.small_font)
         btn_over = tk.Button(self.root, text="Start anyway (override)", width=24,
@@ -963,10 +1159,34 @@ class TkDisplay:
         items.append(c.create_window(int(W * 0.40), int(H * 0.88), window=btn_start))
         items.append(c.create_window(int(W * 0.60), int(H * 0.88), window=btn_over))
 
+        # the gate shares the persistent one-line hint and has its own H overlay,
+        # which additionally lists the gate's Start/override keys. Display only.
+        self._show(self.i_hint)
+        gov_bg = c.create_rectangle(0, 0, W, H, fill="#000000", stipple="gray50",
+                                    outline="")
+        gov_txt = c.create_text(W // 2, H // 2, justify="center", fill="#eaeaea",
+                                font=self.mono_font,
+                                text=help_overlay_text(HOTKEYS + GATE_HOTKEYS))
+        self._hide(gov_bg)
+        self._hide(gov_txt)
+        items += [gov_bg, gov_txt]
+
         n_win = int(seconds * C.SR)
         proceed = overridden = False
         problems = []
         while not self._closed:
+            # display-only keys: H/? legend, 1-8 / 0 hide-show. The overlay
+            # swallows the next key while up; none of this touches the verdict.
+            while True:
+                key = self.keys.get()
+                if not key:
+                    break
+                if gov.on_key():
+                    continue
+                if key in ("h", "?"):
+                    gov.toggle(time.monotonic())
+                else:
+                    gview.handle_key(key)
             try:
                 d = np.asarray(board.current_data(n_win), dtype=float)
             except Exception:
@@ -979,13 +1199,41 @@ class TkDisplay:
                 stds = means = np.zeros(C.N_CH)
             problems = contact_problems(stds, means) if have else ["no data flowing"]
             flags["ok"] = have and not problems
-            for ch, (fg, val, y, rh) in enumerate(rows):
-                ok = have and channel_passes(stds[ch], means[ch])
+            passes = [bool(have and channel_passes(stds[ch], means[ch]))
+                      for ch in range(C.N_CH)]
+            # a hidden channel that is failing is an invisible blocker: un-hide it
+            # and flash it so the operator can see what stops Start.
+            now_m = time.monotonic()
+            if not flags["ok"]:
+                gview.reveal_blockers(passes, now_m, GUI_FLASH_S)
+            for ch, (lbl, bg, fg, val, y, rh) in enumerate(rows):
+                if gview.is_hidden(ch) and not gview.is_flashing(ch, now_m):
+                    # thin gray stub: collapsed but still visibly present
+                    c.coords(bg, barx, y - rh * 0.06, barx + int(W * 0.03),
+                             y + rh * 0.06)
+                    c.itemconfigure(bg, fill="#222", outline="#333")
+                    c.itemconfigure(lbl, fill="#666")
+                    self._hide(fg)
+                    self._hide(val)
+                    continue
+                self._show(fg)
+                self._show(val)
+                c.itemconfigure(lbl, fill="#cccccc")
+                c.coords(bg, barx, y - rh * 0.30, barx + barw, y + rh * 0.30)
+                c.itemconfigure(bg, fill="#111", outline="#444")
                 frac = min(1.0, stds[ch] / GUI_BAR_CAP_UV) if have else 0.0
                 c.coords(fg, barx, y - rh * 0.30, barx + barw * frac, y + rh * 0.30)
-                c.itemconfigure(fg, fill=("#3aa76d" if ok else "#a33"))
+                flash = gview.is_flashing(ch, now_m)
+                c.itemconfigure(fg, fill=("#ffd24d" if flash
+                                          else "#3aa76d" if passes[ch] else "#a33"))
                 c.itemconfigure(val, text=(f"{stds[ch]:6.1f} uV   {means[ch] / 1000:+5.1f} mV"
                                            if have else "no data"))
+            if gov.tick(time.monotonic()):
+                self._show(gov_bg)
+                self._show(gov_txt)
+            else:
+                self._hide(gov_bg)
+                self._hide(gov_txt)
             btn_start.configure(state=("normal" if flags["ok"] else "disabled"))
             self._pump()
             if flags["start"]:
@@ -1136,6 +1384,8 @@ class Session:
         self._stds = None
         self._stds_t = None
         self.log = []
+        self.channel_view = ChannelView()   # display-only bottom-monitor hide/show
+        self.overlay = HelpOverlay()        # display-only H/? hotkey legend
 
     # -- helpers -----------------------------------------------------------
     def _mark(self, code):
@@ -1213,10 +1463,25 @@ class Session:
             "contact": f"ch std uV:  {std}",
             "keys": "[p] pause   [r] resume   [x] ignore   [q] quit",
             "notes": self.log[-3:],
+            # display-only extras a GUI draws: which bars are hidden, whether the
+            # hotkey overlay is up, and the persistent one-line hint.
+            "hidden": sorted(self.channel_view.hidden),
+            "help_open": self.overlay.open,
+            "hint": HINT_LINE,
         }
 
     # -- key handling ------------------------------------------------------
     def _handle_key(self, key):
+        # Display-only keys first, and none of them touch the cue clock, the
+        # markers, or the sidecar. While the help overlay is up the next key just
+        # closes it; 1-8 / 0 hide or show a contact bar; H/? opens the legend.
+        if self.overlay.on_key():
+            return
+        if key in ("h", "?"):
+            self.overlay.toggle(self.clock())
+            return
+        if self.channel_view.handle_key(key):
+            return
         if self.confirm_quit:
             self.confirm_quit = False
             if key in ("q", "y"):
@@ -1288,6 +1553,7 @@ class Session:
                             # one full interval of settling after a resume
                             next_due = self.clock() + self._interval_before(self.issued)
                     self._refresh_stds()
+                    self.overlay.tick(self.clock())   # help overlay self-closes
                     self.display.update(self._state(next_due if next_due is not None
                                                     else self.clock()))
                     if next_due is not None and self.clock() >= next_due:

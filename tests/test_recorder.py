@@ -398,3 +398,85 @@ def test_gui_interview_and_end_screen_exist_without_a_display():
     assert callable(recorder.gui_interview)
     for name in ("close", "end_screen"):
         assert callable(getattr(recorder.TkDisplay, name)), name
+
+
+# =========================================================================
+# Task 15 — visual channel toggles + hotkey legend (display only)
+# =========================================================================
+def test_channel_view_hide_show_is_display_only():
+    """(k) 1-8 flip a channel's bar, 0 restores all, and the whole thing is
+    display only: the gate's pass/fail verdict is identical with every channel
+    hidden, and a genuinely failing channel still fails whether shown or hidden."""
+    v = recorder.ChannelView()
+    assert v.hidden == set()
+    # 1-8 flip the matching channel (1-based key -> 0-based channel)
+    assert v.handle_key("3") and v.is_hidden(2)
+    assert v.handle_key("3") and not v.is_hidden(2)       # flip back
+    for k in "1245678":                                    # hide all but ch3
+        assert v.handle_key(k)
+    assert v.hidden == {0, 1, 3, 4, 5, 6, 7}
+    # 0 restores everything
+    assert v.handle_key("0") and v.hidden == set()
+    # non-visibility keys are not consumed by the view
+    assert not v.handle_key("p") and not v.handle_key("h") and not v.handle_key("9")
+    # display only: the gate verdict never depends on what is hidden
+    stds = np.full(C.N_CH, 20.0)
+    means = np.zeros(C.N_CH)
+    good = recorder.gate_ok(stds, means)
+    assert good is True and recorder.contact_problems(stds, means) == []
+    for k in "12345678":                                   # hide every channel
+        v.handle_key(k)
+    assert v.hidden == set(range(C.N_CH))
+    assert recorder.gate_ok(stds, means) is good           # verdict unchanged
+    # and a genuinely failing channel still fails, shown or hidden
+    bad = stds.copy(); bad[3] = 0.0
+    assert recorder.gate_ok(bad, means) is False
+
+
+def test_hidden_failing_channel_auto_unhides_when_it_blocks_start():
+    """(l) a hidden channel that is failing is an invisible blocker; the view
+    un-hides and flashes it so the operator can see what stops Start, while a
+    hidden *passing* channel is left alone."""
+    v = recorder.ChannelView()
+    v.handle_key("4")                     # hide ch4 (index 3)
+    v.handle_key("6")                     # hide ch6 (index 5)
+    assert v.is_hidden(3) and v.is_hidden(5)
+    passes = [True] * C.N_CH
+    passes[3] = False                     # ch4 is failing; ch6 still passes
+    revealed = v.reveal_blockers(passes, now=100.0, flash_s=0.6)
+    assert revealed == [3]                # only the failing hidden channel
+    assert not v.is_hidden(3)             # auto-unhidden...
+    assert v.is_flashing(3, now=100.0)    # ...and flashing
+    assert not v.is_flashing(3, now=100.6)   # the flash expires on its own
+    assert v.is_hidden(5)                 # the passing hidden channel stays hidden
+    # nothing to reveal once every hidden channel passes
+    assert v.reveal_blockers([True] * C.N_CH, now=200.0, flash_s=0.6) == []
+    assert v.is_hidden(5)
+
+
+def test_help_overlay_auto_closes_and_never_touches_cue_timing(tmp_path):
+    """(m) the H overlay self-closes after HELP_AUTO_CLOSE_S (so no cue is missed
+    under it) and any key closes it; opening it mid-session changes nothing about
+    the cue clock — the state-machine tick count is identical with and without."""
+    ov = recorder.HelpOverlay()
+    assert not ov.open
+    ov.toggle(now=0.0)
+    assert ov.open
+    assert ov.tick(now=recorder.HELP_AUTO_CLOSE_S - 0.01) is True    # still up
+    assert ov.tick(now=recorder.HELP_AUTO_CLOSE_S) is False          # timer fired
+    assert not ov.open
+    ov.toggle(now=0.0)                     # any key closes it early
+    assert ov.open and ov.on_key() is True and not ov.open
+    assert ov.on_key() is False            # nothing to close now
+
+    # opening the overlay mid-session is display only: same ticks, same cues.
+    base, _ = _states_of(tmp_path, ["Zero", "One", "Two"], 2, {})
+    withov, _ = _states_of(tmp_path, ["Zero", "One", "Two"], 2,
+                           {0: [("h", 0.2)], 1: [("h", 0.2), ("h", 0.5)]})
+    assert len(base) == len(withov)        # identical state-machine tick count
+    assert ([s["word"] for s in base if s["mode"] == "CUE"]
+            == [s["word"] for s in withov if s["mode"] == "CUE"])   # same cues
+    assert base[-1]["done"] == withov[-1]["done"]
+    # the overlay state surfaced so a GUI can draw it, and it really did open
+    assert any(s.get("help_open") for s in withov)
+    assert not any(s.get("help_open") for s in base)
