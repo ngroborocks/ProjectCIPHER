@@ -34,7 +34,7 @@ anchor.
 Sidecar layout — written to `<csv stem>.cues.json` beside the CSV, rewritten in
 full after every cue so a crash loses at most the cue in flight:
 
-    {"subject", "started_unix", "seed", "cue_period_s", "jitter_s",
+    {"subject", "started_unix", "seed", "cue_period_s", "cue_on_s", "jitter_s",
      "classes", "cues": [{"sample", "label", "t_unix", "ignored", "reason"}],
      "pauses": [{"pause_sample", "resume_sample"}], "notes", ...}
 
@@ -103,6 +103,15 @@ MAX_RUN           = 2         # no class may appear more than twice in a row
 PLAN_ATTEMPTS     = 200       # random cue-list draws before the greedy fallback
 RECORDER_VERSION  = 1
 
+# Cue-timing validation bounds, shared by the GUI dialog and the terminal
+# interview (see timing_errors) so the two entry paths enforce identical rules
+# and cannot drift. Operator-UI limits, not pipeline constants: like the defaults
+# above, nothing in emg_pipeline/ reads them. config.py still owns the *defaults*
+# (C.CUE_ON_S, C.CUE_PERIOD_S); these only bound what the operator may dial them to.
+CUE_ON_MIN_S         = 0.2   # the cue must stay on screen longer than this
+MIN_REST_S           = 1.0   # rest floor: cue period must be >= cue_on + this
+JITTER_REST_MARGIN_S = 0.5   # worst-case shortest interval still leaves this rest
+
 # Second preset offered by the startup dialog (the first is C.CLASSES, digits).
 # This is the 10-word vocabulary from docs/ELECTRODE_PLACEMENT.md -- an operator
 # preset, NOT the pipeline's label set (that stays C.CLASSES in config). It sits
@@ -115,7 +124,9 @@ SETNAME_DIGITS, SETNAME_WORDS, SETNAME_CUSTOM = "digits", "words", "custom"
 # Pure presentation, same category as the timings above: these size and colour
 # the window and nothing in emg_pipeline/ or the recording reads them. The one
 # cueing timing that IS part of the protocol -- how long the word stays up --
-# lives in config as C.CUE_ON_S, not here.
+# defaults to config's C.CUE_ON_S and is a per-session parameter the operator can
+# override in the startup dialog (carried on the plan as cue_on_s), never a
+# constant here.
 GUI_MIN_FONT_PX   = 48        # floor for the huge cue text (very small screens)
 GUI_CUE_REF_CHARS = 5         # a 5-char cue should fill ~half the screen width
 GUI_CHAR_FRAC     = 0.6       # bold glyph advance width as a fraction of font px
@@ -233,6 +244,7 @@ class SessionPlan:
     reps: int
     period_s: float
     jitter_s: float
+    cue_on_s: float
     seed: int
     started_unix: float
     cues: list = field(default_factory=list)       # class label per cue
@@ -256,13 +268,14 @@ class SessionPlan:
 
 
 def make_plan(subject, classes, reps, period, jitter, seed, started_unix,
-              csv_path=None, port=None):
+              csv_path=None, port=None, cue_on=None):
+    cue_on = C.CUE_ON_S if cue_on is None else cue_on
     rng = np.random.default_rng(seed)
     cues = build_cue_list(classes, reps, rng)
     intervals = build_intervals(len(cues), period, jitter, rng)
     return SessionPlan(subject=subject, classes=list(classes), reps=reps,
-                       period_s=period, jitter_s=jitter, seed=seed,
-                       started_unix=started_unix, cues=cues,
+                       period_s=period, jitter_s=jitter, cue_on_s=cue_on,
+                       seed=seed, started_unix=started_unix, cues=cues,
                        intervals=intervals, csv_path=csv_path, port=port)
 
 
@@ -1301,6 +1314,7 @@ class Sidecar:
             "started_unix":  float(plan.started_unix),
             "seed":          int(plan.seed),
             "cue_period_s":  float(plan.period_s),
+            "cue_on_s":      float(plan.cue_on_s),
             "jitter_s":      float(plan.jitter_s),
             "classes":       list(plan.classes),
             "cues":          [],
@@ -1457,7 +1471,7 @@ class Session:
             mode, word = "READY", "READY"
         elif self.paused:
             mode, word = "PAUSED", "PAUSED"
-        elif self.last_cue_t is not None and (now - self.last_cue_t) < C.CUE_ON_S:
+        elif self.last_cue_t is not None and (now - self.last_cue_t) < self.plan.cue_on_s:
             mode, word = "CUE", self.plan.cues[done - 1]
         else:
             mode, word = "REST", ""
@@ -1774,11 +1788,18 @@ def interview(args, input_fn=input, out=print):
 
     reps   = ask("Repetitions per class", args.reps or DEFAULT_REPS, int,
                  lambda v: v > 0, input_fn=input_fn)
+    # cue-on comes before period/jitter because their bounds depend on it; the
+    # rules are exactly timing_errors()'s, so the terminal and GUI paths validate
+    # identically and cannot drift.
+    cue_on = ask("Cue on-screen seconds",
+                 C.CUE_ON_S if getattr(args, "cue_on", None) is None else args.cue_on,
+                 float, lambda v: v > CUE_ON_MIN_S, input_fn=input_fn)
     period = ask("Cue period seconds", args.period or C.CUE_PERIOD_S, float,
-                 lambda v: v > 0, input_fn=input_fn)
+                 lambda v: v >= cue_on + MIN_REST_S, input_fn=input_fn)
     jitter = ask("Inter-cue jitter +/- seconds",
                  DEFAULT_JITTER_S if args.jitter is None else args.jitter,
-                 float, lambda v: 0 <= v < period, input_fn=input_fn)
+                 float, lambda v: 0 <= v <= period - cue_on - JITTER_REST_MARGIN_S,
+                 input_fn=input_fn)
 
     port = args.port
     if port is None:
@@ -1787,8 +1808,9 @@ def interview(args, input_fn=input, out=print):
         port = ask("Serial port", DEFAULT_PORT, str, input_fn=input_fn)
 
     # Output directory is built automatically (make_session_dir), never prompted.
-    return dict(subject=subject, classes=classes, reps=reps, period=period,
-                jitter=jitter, port=port, setname=setname_for(classes))
+    return dict(subject=subject, classes=classes, reps=reps, cue_on=cue_on,
+                period=period, jitter=jitter, port=port,
+                setname=setname_for(classes))
 
 
 def confirm_start(plan, outdir, input_fn=input, out=print):
@@ -1832,19 +1854,68 @@ def setname_for(classes):
     return SETNAME_CUSTOM
 
 
+def rest_range(cue_on, period, jitter):
+    """(min, max) seconds of rest between the cue clearing and the next cue: the
+    inter-cue interval (period +/- jitter) minus the on-screen time. This is the
+    number the operator actually reasons about, so the dialog shows it live."""
+    return period - jitter - cue_on, period + jitter - cue_on
+
+
+def rest_range_str(cue_on, period, jitter):
+    """'rest: lo-hi s' for the dialog's live readout."""
+    lo, hi = rest_range(cue_on, period, jitter)
+    return f"rest: {lo:.1f}-{hi:.1f} s"
+
+
+def timing_errors(cue_on, period, jitter):
+    """Reasons the three cue timings are invalid ([] == valid). A None field
+    (blank or unparseable in the dialog) counts as invalid. Shared by DialogState
+    and the terminal interview so the two paths validate identically:
+
+        cue_on > CUE_ON_MIN_S
+        period >= cue_on + MIN_REST_S                    (>= 1 s rest nominally)
+        0 <= jitter <= period - cue_on - JITTER_REST_MARGIN_S
+                                    (shortest interval still leaves >= 0.5 s rest)
+
+    Checked in order, so a later bound (which depends on the earlier fields) is
+    only reported once the fields it needs are themselves valid."""
+    if cue_on is None or cue_on <= CUE_ON_MIN_S:
+        return [f"cue on-screen time must be > {CUE_ON_MIN_S:g} s"]
+    if period is None or period < cue_on + MIN_REST_S:
+        return [f"cue period must be >= {cue_on + MIN_REST_S:g} s "
+                f"(cue-on + {MIN_REST_S:g} s of rest)"]
+    hi = period - cue_on - JITTER_REST_MARGIN_S
+    if jitter is None or jitter < 0 or jitter > hi:
+        return [f"jitter must be between 0 and {max(0.0, hi):g} s "
+                "(so the shortest interval still leaves rest)"]
+    return []
+
+
 class DialogState:
     """Headless model of the startup dialog.
 
-    Holds the field values, derives the class list / setname from the radio +
-    editable box, and decides whether OK may proceed. The tk dialog is a thin
-    shell over this, so validation is unit-tested with no display server.
+    Holds every field the tk dialog shows -- subject, the word-set radio +
+    editable class box, reps, and (in the Advanced section) cue on-screen time,
+    cue period, jitter and serial port -- derives the class list / setname and
+    the live rest range, and decides whether OK may proceed. The tk dialog is a
+    thin shell over this, so all validation is unit-tested with no display
+    server. Every parameter the terminal interview collects has a field here (the
+    drift guard asserts the two paths cover the same set), so no default is
+    reachable from one path but hidden in the other -- the bug that let --port
+    reach the terminal interview but never the GUI.
     """
 
-    def __init__(self, subject="", wordset="digits", reps=DEFAULT_REPS):
+    def __init__(self, subject="", wordset="digits", reps=DEFAULT_REPS,
+                 cue_on=None, period=None, jitter=None, port=None):
         self.subject = subject
         self.wordset = wordset
         self.words = wordset_preset(wordset)
         self.reps = reps
+        # config owns the defaults; the dialog only overrides them per session.
+        self.cue_on = C.CUE_ON_S if cue_on is None else cue_on
+        self.period = C.CUE_PERIOD_S if period is None else period
+        self.jitter = DEFAULT_JITTER_S if jitter is None else jitter
+        self.port = DEFAULT_PORT if port is None else port
 
     def choose(self, wordset):
         """Radio selection: refill the editable box from that preset."""
@@ -1857,29 +1928,59 @@ class DialogState:
     def setname(self):
         return setname_for(self.classes())
 
-    def can_proceed(self):
-        """OK is enabled only for a non-empty subject and a valid class list."""
-        cls = self.classes()
-        return bool(self.subject.strip()) and len(cls) >= 1 and len(cls) == len(set(cls))
+    def rest_hint(self):
+        """Live 'rest: lo-hi s' readout, or 'rest: --' while a timing is blank."""
+        if None in (self.cue_on, self.period, self.jitter):
+            return "rest: --"
+        return rest_range_str(self.cue_on, self.period, self.jitter)
 
-    def resolve(self):
-        """cfg dict (subject, classes, reps, setname), or ValueError."""
-        subject = self.subject.strip()
-        if not subject:
-            raise ValueError("subject name is required")
+    def errors(self):
+        """Every reason OK is disabled ([] == valid); the dialog shows errors[0]
+        as its red hint. Covers subject, class list, serial port and the cue
+        timings (via timing_errors, shared with the terminal interview)."""
+        errs = []
+        if not self.subject.strip():
+            errs.append("enter a subject name")
         cls = self.classes()
         if not cls:
-            raise ValueError("at least one class is required")
-        if len(cls) != len(set(cls)):
-            raise ValueError(f"duplicate class in {cls}")
-        return dict(subject=subject, classes=cls, reps=int(self.reps),
-                    setname=self.setname())
+            errs.append("enter at least one class")
+        elif len(cls) != len(set(cls)):
+            errs.append(f"duplicate class in {cls}")
+        if not str(self.port).strip():
+            errs.append("serial port must not be empty")
+        errs += timing_errors(self.cue_on, self.period, self.jitter)
+        return errs
+
+    def can_proceed(self):
+        return not self.errors()
+
+    def resolve(self):
+        """cfg dict (subject, classes, reps, cue_on, period, jitter, port,
+        setname), or ValueError with the first reason. Same keys the terminal
+        interview returns, so the two paths cannot drift."""
+        errs = self.errors()
+        if errs:
+            raise ValueError(errs[0])
+        return dict(subject=self.subject.strip(), classes=self.classes(),
+                    reps=int(self.reps), cue_on=float(self.cue_on),
+                    period=float(self.period), jitter=float(self.jitter),
+                    port=str(self.port).strip(), setname=self.setname())
 
 
 def gui_interview(args, root=None):
-    """Small tk dialog shown before fullscreen: subject, word-set radios + an
-    editable box, reps spinbox. Returns a cfg dict or None if cancelled. Period,
-    jitter and port are silent defaults; the confirm step is the contact gate."""
+    """Startup dialog shown before the fullscreen session.
+
+    Top section (unchanged): subject, word-set radios + editable class box, reps.
+    A collapsed 'Advanced' section -- the toggle button expands it -- exposes every
+    remaining session parameter, each pre-filled with its current default (or the
+    matching --cue-on/--period/--jitter/--port flag): cue on-screen time, cue
+    period, jitter, and serial port. So everything the terminal interview can set,
+    the dialog can set too -- no more silent defaults the operator can't reach.
+    OK is live-validated against DialogState and stays disabled with a red reason
+    while any field is invalid; the derived rest range updates as the timings
+    change. Returns a cfg dict (subject, classes, reps, cue_on, period, jitter,
+    port, setname) or None if cancelled.
+    """
     import tkinter as tk
     owns = root is None
     root = root or tk.Tk()
@@ -1888,7 +1989,9 @@ def gui_interview(args, root=None):
         root.configure(bg="#111")
     except Exception:
         pass
-    st = DialogState(subject=(args.subject or ""), reps=(args.reps or DEFAULT_REPS))
+    st = DialogState(subject=(args.subject or ""), reps=(args.reps or DEFAULT_REPS),
+                     cue_on=getattr(args, "cue_on", None), period=args.period,
+                     jitter=args.jitter, port=args.port)
     if args.classes:                      # --classes seeds the editable box
         st.words = args.classes
     _, warn = data_root_or_fallback()
@@ -1896,11 +1999,17 @@ def gui_interview(args, root=None):
 
     lab = dict(bg="#111", fg="#dddddd")
     subject_var = tk.StringVar(value=st.subject)
-    wordset_var = tk.StringVar(value="digits")
+    wordset_var = tk.StringVar(value=st.wordset)
     words_var = tk.StringVar(value=st.words)
     reps_var = tk.StringVar(value=str(st.reps))
+    cue_on_var = tk.StringVar(value=f"{st.cue_on:g}")
+    period_var = tk.StringVar(value=f"{st.period:g}")
+    jitter_var = tk.StringVar(value=f"{st.jitter:g}")
+    port_var = tk.StringVar(value=str(st.port))
+    rest_var = tk.StringVar(value=st.rest_hint())
     err_var = tk.StringVar(value="")
 
+    # -- top section (unchanged fields) --
     tk.Label(root, text="Subject name", **lab).grid(row=0, column=0, sticky="w",
                                                     padx=10, pady=(12, 2))
     e_sub = tk.Entry(root, textvariable=subject_var, width=34)
@@ -1923,32 +2032,72 @@ def gui_interview(args, root=None):
                                                     padx=10, pady=2)
     tk.Spinbox(root, from_=1, to=99, width=6, textvariable=reps_var).grid(
         row=3, column=1, sticky="w", padx=10, pady=2)
-    tk.Label(root, textvariable=err_var, bg="#111", fg="#ff6666").grid(
-        row=4, column=0, columnspan=2, sticky="w", padx=10)
+
+    # -- Advanced section: collapsed by default; every field the terminal
+    # interview offers beyond the top section lives here, pre-filled with its
+    # default so the operator can reach it (the COM3/port gap). --
+    adv_btn = tk.Button(root, width=34, command=lambda: _toggle_adv())
+    adv_btn.grid(row=4, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
+    adv = tk.Frame(root, bg="#111")
+    adv.grid(row=5, column=0, columnspan=2, sticky="w")
+    for i, (text, var) in enumerate((("Cue on-screen time (s)", cue_on_var),
+                                     ("Cue period (s)", period_var),
+                                     ("Jitter +/- (s)", jitter_var),
+                                     ("Serial port", port_var))):
+        tk.Label(adv, text=text, **lab).grid(row=i, column=0, sticky="w",
+                                             padx=10, pady=2)
+        tk.Entry(adv, textvariable=var, width=16).grid(row=i, column=1, sticky="w",
+                                                       padx=10, pady=2)
+
+    # the derived rest range stays visible even while Advanced is collapsed --
+    # it is the number the operator actually cares about.
+    tk.Label(root, textvariable=rest_var, bg="#111", fg="#8fdc8f").grid(
+        row=6, column=0, columnspan=2, sticky="w", padx=10)
+    tk.Label(root, textvariable=err_var, bg="#111", fg="#ff6666", wraplength=470,
+             justify="left").grid(row=7, column=0, columnspan=2, sticky="w", padx=10)
     if warn:
         tk.Label(root, text="WARNING: " + warn, bg="#111", fg="#ffb84d",
-                 wraplength=470, justify="left").grid(row=5, column=0, columnspan=2,
+                 wraplength=470, justify="left").grid(row=8, column=0, columnspan=2,
                                                       sticky="w", padx=10, pady=(2, 4))
     btns = tk.Frame(root, bg="#111")
-    btns.grid(row=6, column=0, columnspan=2, pady=10)
+    btns.grid(row=9, column=0, columnspan=2, pady=10)
     ok_btn = tk.Button(btns, text="OK - start", width=14, command=lambda: _on_ok())
     ok_btn.pack(side="left", padx=6)
     tk.Button(btns, text="Cancel", width=10, command=lambda: _on_cancel()).pack(
         side="left", padx=6)
 
+    def _num(var):
+        try:
+            return float(var.get())
+        except Exception:
+            return None                   # blank/garbage -> invalid (timing_errors)
+
     def _sync():
         st.subject = subject_var.get()
         st.words = words_var.get()
+        st.port = port_var.get()
         try:
             st.reps = max(1, int(float(reps_var.get())))
         except Exception:
             st.reps = DEFAULT_REPS
+        st.cue_on = _num(cue_on_var)
+        st.period = _num(period_var)
+        st.jitter = _num(jitter_var)
 
     def _refresh(*_):
         _sync()
-        good = st.can_proceed()
-        ok_btn.configure(state=("normal" if good else "disabled"))
-        err_var.set("" if good else "enter a subject name and at least one class")
+        errs = st.errors()
+        ok_btn.configure(state=("normal" if not errs else "disabled"))
+        err_var.set("" if not errs else errs[0])
+        rest_var.set(st.rest_hint())
+
+    def _toggle_adv():
+        if adv.winfo_manager():            # currently shown -> collapse
+            adv.grid_remove()
+            adv_btn.configure(text="> Advanced  (cue timing, jitter, port)")
+        else:
+            adv.grid()
+            adv_btn.configure(text="v Advanced  (hide)")
 
     def _on_radio():
         st.choose(wordset_var.get())
@@ -1958,23 +2107,22 @@ def gui_interview(args, root=None):
     def _on_ok():
         _sync()
         try:
-            cfg = st.resolve()
+            result["cfg"] = st.resolve()  # already carries cue_on/period/jitter/port
         except ValueError as e:
             err_var.set(str(e))
             return
-        cfg["period"] = args.period or C.CUE_PERIOD_S
-        cfg["jitter"] = DEFAULT_JITTER_S if args.jitter is None else args.jitter
-        cfg["port"] = args.port or DEFAULT_PORT
-        result["cfg"] = cfg
         root.quit()
 
     def _on_cancel():
         result["cfg"] = None
         root.quit()
 
-    subject_var.trace_add("write", _refresh)
-    words_var.trace_add("write", _refresh)
+    for v in (subject_var, words_var, reps_var, cue_on_var, period_var,
+              jitter_var, port_var):
+        v.trace_add("write", _refresh)
     root.protocol("WM_DELETE_WINDOW", _on_cancel)
+    adv.grid_remove()                     # start collapsed
+    adv_btn.configure(text="> Advanced  (cue timing, jitter, port)")
     e_sub.focus_set()
     _refresh()
     root.mainloop()
@@ -2133,10 +2281,26 @@ def selftest(args, out=print):
     # as a real session, which is how you rehearse a protocol without a Cyton.
     classes = ([w.strip() for w in args.classes.split(",") if w.strip()]
                if args.classes else ["Zero", "One", "Two"])
-    plan = make_plan("selftest", classes, args.reps or 2,
-                     args.period or C.CUE_PERIOD_S,
-                     DEFAULT_JITTER_S if args.jitter is None else args.jitter,
-                     seed, started, port="FakeBoard")
+    reps   = args.reps or 2
+    period = args.period or C.CUE_PERIOD_S
+    jitter = DEFAULT_JITTER_S if args.jitter is None else args.jitter
+    cue_on = getattr(args, "cue_on", None)
+    if gui:
+        # A full preview runs the real startup dialog first (Advanced section,
+        # live validation + rest range), so every parameter it now exposes is
+        # exercised without a Cyton; its values then drive the FakeBoard run.
+        try:
+            cfg = gui_interview(args)
+        except Exception as e:
+            out(f"  startup dialog unavailable ({e}); using selftest defaults.")
+        else:
+            if cfg is None:
+                out("cancelled at the startup dialog.")
+                return 1
+            classes, reps = cfg["classes"], cfg["reps"]
+            cue_on, period, jitter = cfg["cue_on"], cfg["period"], cfg["jitter"]
+    plan = make_plan("selftest", classes, reps, period, jitter,
+                     seed, started, port="FakeBoard", cue_on=cue_on)
     csv_path, sidecar_path = paths_for(outdir, plan.subject, started)
     plan.csv_path = csv_path
     board = FakeBoard(clock=clock, now=now, seed=seed)
@@ -2193,6 +2357,9 @@ def main(argv=None):
     ap.add_argument("--reps", type=int, default=None)
     ap.add_argument("--period", type=float, default=None)
     ap.add_argument("--jitter", type=float, default=None)
+    ap.add_argument("--cue-on", type=float, default=None, dest="cue_on",
+                    help=f"seconds the cue word stays on screen (default {C.CUE_ON_S}); "
+                         "pre-fills the dialog and the terminal interview")
     ap.add_argument("--port", default=None,
                     help=f"serial port (default {DEFAULT_PORT}); "
                          "overrides the GUI and terminal defaults")
@@ -2238,7 +2405,8 @@ def main(argv=None):
         notes = (notes + "; " if notes else "") + warn
 
     plan = make_plan(cfg["subject"], cfg["classes"], cfg["reps"], cfg["period"],
-                     cfg["jitter"], seed, started, port=cfg["port"])
+                     cfg["jitter"], seed, started, port=cfg["port"],
+                     cue_on=cfg["cue_on"])
     csv_path, sidecar_path = paths_for(outdir, plan.subject, started)
     plan.csv_path = csv_path
 

@@ -537,3 +537,78 @@ def test_help_overlay_auto_closes_and_never_touches_cue_timing(tmp_path):
     # the overlay state surfaced so a GUI can draw it, and it really did open
     assert any(s.get("help_open") for s in withov)
     assert not any(s.get("help_open") for s in base)
+
+
+# =========================================================================
+# Task 16 — full parameter dialog with validation (headless, DialogState)
+# =========================================================================
+def test_every_interview_param_has_a_dialog_counterpart():
+    """(n) drift guard: the terminal interview and the GUI dialog must set the
+    exact same session parameters, so a default can never be reachable from one
+    path but hidden in the other (the COM3/port bug). Introspects the cfg each
+    path actually produces and asserts 1:1 key coverage -- written first so it
+    fails the moment the two paths drift."""
+    class _Args:
+        subject = "sub"; classes = "Zero,One"; reps = None
+        cue_on = None; period = None; jitter = None; port = None
+    term_cfg = recorder.interview(_Args, input_fn=lambda *_: "",
+                                  out=lambda *a, **k: None)
+    st = recorder.DialogState(subject="sub")
+    st.words = "Zero,One"
+    dlg_cfg = st.resolve()
+    assert set(term_cfg) == set(dlg_cfg)          # neither path has an extra param
+    for key in ("subject", "classes", "reps", "cue_on", "period", "jitter", "port"):
+        assert key in term_cfg and key in dlg_cfg, key
+    # the shared timing landed as a usable number in both, not just a present key
+    assert term_cfg["cue_on"] == dlg_cfg["cue_on"] == C.CUE_ON_S
+
+
+def test_dialog_validation_matrix_and_live_rest_range():
+    """(o) each timing rule independently rejects a bad value and OK re-arms once
+    it is fixed; port must be non-empty; the derived rest-range string is right."""
+    def st(**kw):
+        s = recorder.DialogState(subject="sub")   # valid subject + valid defaults
+        for k, v in kw.items():
+            setattr(s, k, v)
+        return s
+    assert st().can_proceed()                                     # baseline valid
+    # cue_on must be > CUE_ON_MIN_S
+    assert not st(cue_on=recorder.CUE_ON_MIN_S).can_proceed()
+    assert st(cue_on=2.0).can_proceed()                           # re-arms
+    # period must be >= cue_on + MIN_REST_S
+    assert not st(cue_on=2.0, period=2.0 + recorder.MIN_REST_S - 0.1).can_proceed()
+    assert st(cue_on=2.0, period=2.0 + recorder.MIN_REST_S).can_proceed()
+    # jitter must be within [0, period - cue_on - JITTER_REST_MARGIN_S]
+    hi = 5.0 - 2.0 - recorder.JITTER_REST_MARGIN_S
+    assert not st(cue_on=2.0, period=5.0, jitter=-0.1).can_proceed()
+    assert not st(cue_on=2.0, period=5.0, jitter=hi + 0.1).can_proceed()
+    assert st(cue_on=2.0, period=5.0, jitter=hi).can_proceed()
+    # port must be non-empty; a blank/unparseable numeric field is invalid too
+    assert not st(port="").can_proceed() and not st(port="   ").can_proceed()
+    assert st(port="COM7").can_proceed()
+    assert not st(cue_on=None).can_proceed()
+    # the rest readout is (period +/- jitter) - cue_on, formatted for the operator
+    assert recorder.rest_range_str(2.0, 5.0, 0.5) == "rest: 2.5-3.5 s"
+    assert recorder.rest_range_str(2.0, 6.0, 1.0) == "rest: 3.0-5.0 s"
+
+
+def test_dialog_values_flow_into_plan_and_sidecar(tmp_path):
+    """(p) the values the dialog resolves reach the SessionPlan and the sidecar,
+    with cue_on_s written immediately next to cue_period_s."""
+    st = recorder.DialogState(subject="harshith")
+    st.cue_on, st.period, st.jitter, st.port = 1.5, 5.0, 0.4, "COM7"
+    cfg = st.resolve()
+    assert cfg["cue_on"] == 1.5 and cfg["port"] == "COM7"
+    started = 1_700_000_000.0
+    plan = recorder.make_plan(cfg["subject"], cfg["classes"], cfg["reps"],
+                              cfg["period"], cfg["jitter"], 7, started,
+                              port=cfg["port"], cue_on=cfg["cue_on"])
+    assert plan.cue_on_s == 1.5 and plan.period_s == 5.0
+    assert plan.jitter_s == 0.4 and plan.port == "COM7"
+    csv_path, sidecar_path = recorder.paths_for(tmp_path, plan.subject, started)
+    sc = recorder.Sidecar(sidecar_path, plan, csv_path)
+    sc.write()
+    disk = json.loads(Path(sidecar_path).read_text())
+    assert disk["cue_on_s"] == 1.5 and disk["cue_period_s"] == 5.0
+    keys = list(disk.keys())
+    assert keys.index("cue_on_s") == keys.index("cue_period_s") + 1   # right beside it
