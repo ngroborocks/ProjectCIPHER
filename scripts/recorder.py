@@ -50,8 +50,9 @@ reports that offset and the residual scatter around it.
 Presentation (Task 14): the interactive session runs in a fullscreen tkinter
 window (stdlib, no new dependency) — huge centred cue text for `config.CUE_ON_S`
 seconds, then a fixation cross for the rest of the interval; a top progress bar,
-a live per-channel contact monitor, and a pre-cue contact-gate screen with a
-"start anyway" override. Everything below the display is unchanged: the same
+a live per-channel contact monitor, and a pre-cue contact-gate screen that
+warns on railed/flat channels but never blocks Start. Everything below the
+display is unchanged: the same
 `BoardIO`, marker codes, sidecar, cross-check, and cue loop that the headless
 tests drive with `FakeBoard`/`ScriptedKeys`/`VirtualClock`. `--no-gui` falls
 back to the in-place terminal UI (used on headless machines and in `--selftest`).
@@ -91,6 +92,7 @@ from emg_pipeline.io_brainflow import read_brainflow_csv
 # nothing in emg_pipeline/ reads them.
 DEFAULT_REPS      = 10        # repetitions per class
 DEFAULT_JITTER_S  = 0.5       # inter-cue interval = period +/- U(-j, +j)
+DEFAULT_PORT      = "COM5"    # serial port used when --port is not given
 LEAD_IN_S         = 3.0       # quiet gap between "start" and the first cue
 CONTACT_CHECK_S   = 5.0       # signal-quality window before cueing may begin
 POLL_S            = 0.02      # keyboard / display poll interval
@@ -138,8 +140,8 @@ HOTKEYS = [
     ("Q  or  Esc", "quit (press again to confirm)"),
 ]
 GATE_HOTKEYS = [   # only meaningful on the pre-cue contact gate
-    ("Start", "begin the session (enabled only when all 8 channels pass)"),
-    ("Start anyway", "override a failing contact check and record regardless"),
+    ("Start", "begin the session now -- always armed; if any channel is "
+              "railed/flat the start is logged as an override"),
 ]
 
 # ---- marker codes (from config; never hard-coded here) -------------------
@@ -720,11 +722,36 @@ def channel_passes(std, mean):
 
 
 def gate_ok(stds, means):
-    """True iff every channel passes -- the sole Start-enable condition on the
-    gate. Pure and visibility-blind: hiding a bar (ChannelView) is display only
-    and can never change this verdict, which is exactly what keeps a hidden
-    failing channel a real blocker rather than a silently-excused one."""
+    """True iff every channel passes. No longer gates Start (the gate is
+    warn-but-allow): it now decides whether clicking Start counts as an override
+    and whether the red warning line shows. Pure and visibility-blind: hiding a
+    bar (ChannelView) is display only and can never change this verdict, so a
+    hidden failing channel is still counted, never silently excused."""
     return all(channel_passes(stds[ch], means[ch]) for ch in range(len(stds)))
+
+
+def gate_click_outcome(stds, means):
+    """Result of clicking the always-armed Start button: (proceed, overridden).
+
+    Warn-but-allow: Start always proceeds. The click is logged as an override
+    exactly when one or more channels are failing (railed/flat), i.e. whenever
+    gate_ok() is False -- the same override flag the old "start anyway" button
+    used to set. Pure, so it is unit-tested with no window."""
+    return True, not gate_ok(stds, means)
+
+
+def gate_warning_line(stds, means, have=True):
+    """The red warning shown on the contact gate, or '' when every channel
+    passes. Display only: it never changes whether Start proceeds. `have` is
+    False before any data has flowed."""
+    if not have:
+        return "no data flowing yet — check the board connection"
+    n_bad = sum(1 for ch in range(len(stds))
+                if not channel_passes(stds[ch], means[ch]))
+    if n_bad == 0:
+        return ""
+    return (f"{n_bad} channels railed/flat — data will be unusable "
+            "on those channels")
 
 
 def help_overlay_text(rows):
@@ -1106,12 +1133,13 @@ class TkDisplay:
     # -- pre-cue contact gate ---------------------------------------------
     def contact_gate(self, board, sleep=time.sleep, out=print,
                      seconds=CONTACT_CHECK_S):
-        """Live per-channel bars; Start enables only when all 8 pass.
+        """Live per-channel bars; Start is always armed (warn-but-allow).
 
+        Failing channels show red bars and a warning line but never block Start.
         Returns (proceed, overridden, problems). `proceed` is False only if the
-        operator closed the window; `overridden` is True when they used the
-        visible "start anyway" button while channels were still failing, which
-        run_session logs into the sidecar notes.
+        operator closed the window; `overridden` is True when Start was clicked
+        while one or more channels were still failing, which run_session logs
+        into the sidecar notes.
         """
         tk = self._tk
         c, W, H = self.canvas, self.W, self.H
@@ -1121,22 +1149,21 @@ class TkDisplay:
         for (bg, fg, lab, x, sy, sh, sw) in self.strip:   # the session strip is not
             for it in (bg, fg, lab):                       # this screen's monitor
                 self._hide(it)
-        flags = {"start": False, "override": False, "ok": False}
+        flags = {"start": False, "ok": False}
 
         def _start():
-            if flags["ok"]:
-                flags["start"] = True
-
-        def _override():
-            flags["override"] = True
+            flags["start"] = True            # always armed: warn-but-allow
 
         items = [
             c.create_text(W // 2, int(H * 0.10), text="Electrode contact check",
                           fill="white", font=self.big_font),
             c.create_text(W // 2, int(H * 0.16), fill="#9a9a9a", font=self.small_font,
-                          text="every channel must pass (not flat, not railed) "
-                               "before Start enables"),
+                          text="railed/flat channels are flagged but do not block "
+                               "Start -- fix them if you can, then Start"),
         ]
+        i_warn = c.create_text(W // 2, int(H * 0.215), fill="#ff6666",
+                               font=self.small_font, text="")
+        items.append(i_warn)
         top, rowh = int(H * 0.26), int(H * 0.058)
         barx, barw = int(W * 0.30), int(W * 0.46)
         rows = []
@@ -1152,12 +1179,9 @@ class TkDisplay:
                                 text="", fill="#cccccc", font=self.small_font)
             items += [lbl, bg, fg, val]
             rows.append((lbl, bg, fg, val, y, rowh))
-        btn_start = tk.Button(self.root, text="Start", width=14, state="disabled",
+        btn_start = tk.Button(self.root, text="Start", width=18,
                               command=_start, font=self.small_font)
-        btn_over = tk.Button(self.root, text="Start anyway (override)", width=24,
-                             fg="#a33", command=_override, font=self.small_font)
-        items.append(c.create_window(int(W * 0.40), int(H * 0.88), window=btn_start))
-        items.append(c.create_window(int(W * 0.60), int(H * 0.88), window=btn_over))
+        items.append(c.create_window(int(W * 0.50), int(H * 0.88), window=btn_start))
 
         # the gate shares the persistent one-line hint and has its own H overlay,
         # which additionally lists the gate's Start/override keys. Display only.
@@ -1201,11 +1225,13 @@ class TkDisplay:
             flags["ok"] = have and not problems
             passes = [bool(have and channel_passes(stds[ch], means[ch]))
                       for ch in range(C.N_CH)]
-            # a hidden channel that is failing is an invisible blocker: un-hide it
-            # and flash it so the operator can see what stops Start.
+            # a hidden channel that is failing would be an invisible warning:
+            # un-hide it and flash it so the operator can see which channels
+            # are railed/flat (they no longer block Start, only warn).
             now_m = time.monotonic()
             if not flags["ok"]:
                 gview.reveal_blockers(passes, now_m, GUI_FLASH_S)
+            c.itemconfigure(i_warn, text=gate_warning_line(stds, means, have))
             for ch, (lbl, bg, fg, val, y, rh) in enumerate(rows):
                 if gview.is_hidden(ch) and not gview.is_flashing(ch, now_m):
                     # thin gray stub: collapsed but still visibly present
@@ -1234,21 +1260,18 @@ class TkDisplay:
             else:
                 self._hide(gov_bg)
                 self._hide(gov_txt)
-            btn_start.configure(state=("normal" if flags["ok"] else "disabled"))
             self._pump()
             if flags["start"]:
-                proceed, overridden = True, False
-                break
-            if flags["override"]:
-                proceed, overridden = True, True
+                # Start is always armed; a click while any channel is failing is
+                # the logged override (same flag the old "start anyway" set).
+                proceed, overridden = gate_click_outcome(stds, means)
                 break
             sleep(POLL_S)
 
-        for w in (btn_start, btn_over):
-            try:
-                w.destroy()
-            except Exception:
-                pass
+        try:
+            btn_start.destroy()
+        except Exception:
+            pass
         for it in items:
             try:
                 c.delete(it)
@@ -1760,9 +1783,8 @@ def interview(args, input_fn=input, out=print):
     port = args.port
     if port is None:
         found = list_serial_ports()
-        default_port = found[0] if found else ""
         out(f"  serial ports found: {', '.join(found) if found else '(none)'}")
-        port = ask("Serial port", default_port or None, str, input_fn=input_fn)
+        port = ask("Serial port", DEFAULT_PORT, str, input_fn=input_fn)
 
     # Output directory is built automatically (make_session_dir), never prompted.
     return dict(subject=subject, classes=classes, reps=reps, period=period,
@@ -1942,7 +1964,7 @@ def gui_interview(args, root=None):
             return
         cfg["period"] = args.period or C.CUE_PERIOD_S
         cfg["jitter"] = DEFAULT_JITTER_S if args.jitter is None else args.jitter
-        cfg["port"] = args.port or (list_serial_ports() or [None])[0]
+        cfg["port"] = args.port or DEFAULT_PORT
         result["cfg"] = cfg
         root.quit()
 
@@ -2164,7 +2186,9 @@ def main(argv=None):
     ap.add_argument("--reps", type=int, default=None)
     ap.add_argument("--period", type=float, default=None)
     ap.add_argument("--jitter", type=float, default=None)
-    ap.add_argument("--port", default=None)
+    ap.add_argument("--port", default=None,
+                    help=f"serial port (default {DEFAULT_PORT}); "
+                         "overrides the GUI and terminal defaults")
     ap.add_argument("--outdir", default=None)
     ap.add_argument("--notes", default="", help="free text stored in the sidecar")
     args = ap.parse_args(argv)
@@ -2188,6 +2212,7 @@ def main(argv=None):
     if cfg is None:
         print("cancelled.")
         return 1
+    print(f"serial port: {cfg['port']}")
 
     started = time.time()
     seed = int(started)

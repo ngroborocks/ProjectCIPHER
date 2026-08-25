@@ -311,7 +311,7 @@ def _run_with_display(tmp_path, display, classes=("Zero", "One"), reps=2, seed=7
 
 
 def test_gate_override_is_logged_into_the_sidecar_notes(tmp_path):
-    """(n) 'start anyway' on a failing gate proceeds and records the override in
+    """(n) clicking Start on a failing gate proceeds and records the override in
     the sidecar notes, with the flagged channels."""
     disp = _FakeGateDisplay((True, True, ["ch3 flat: std 0.10 uV < 0.5"]))
     sidecar, ok, _ = _run_with_display(tmp_path, disp)
@@ -331,6 +331,61 @@ def test_gate_close_aborts_cleanly(tmp_path):
     data = json.loads(Path(sidecar_path).read_text())
     assert data["cues"] == []
     assert "aborted at contact gate" in data["notes"]
+
+
+def test_gate_start_is_always_armed_and_flags_override_on_failure():
+    """(n2) warn-but-allow: clicking the gate's Start ALWAYS proceeds; arming no
+    longer depends on the channels passing. The click is logged as an override
+    exactly when one or more channels are railed/flat."""
+    stds = np.full(C.N_CH, 20.0)
+    means = np.zeros(C.N_CH)
+    # every channel passes: proceed, and it is not an override
+    assert recorder.gate_click_outcome(stds, means) == (True, False)
+    # a flat channel still proceeds, but the start is flagged as an override
+    flat = stds.copy(); flat[2] = 0.0
+    assert recorder.gate_click_outcome(flat, means) == (True, True)
+    # a railed channel: same -- proceeds, flagged as an override
+    rail = means.copy(); rail[5] = 2 * recorder.RAIL_MEAN_UV
+    assert recorder.gate_click_outcome(stds, rail) == (True, True)
+    # proceed stays True no matter how many channels fail
+    assert recorder.gate_click_outcome(np.zeros(C.N_CH), means) == (True, True)
+
+
+def test_gate_warning_line_counts_railed_or_flat_channels():
+    """(n3) the gate shows a clear red warning naming how many channels are
+    railed/flat (data unusable there), and nothing when every channel passes."""
+    stds = np.full(C.N_CH, 20.0)
+    means = np.zeros(C.N_CH)
+    assert recorder.gate_warning_line(stds, means) == ""
+    bad = stds.copy(); bad[1] = 0.0; bad[4] = 0.0        # two flat channels
+    line = recorder.gate_warning_line(bad, means)
+    assert line.startswith("2 channels railed/flat")
+    assert "data will be unusable on those channels" in line
+    # a railed channel counts as failing too
+    rail = means.copy(); rail[0] = 2 * recorder.RAIL_MEAN_UV
+    assert recorder.gate_warning_line(stds, rail).startswith("1 channels railed/flat")
+    # before any data flows it is its own message, not a channel count
+    assert "no data" in recorder.gate_warning_line(stds, means, have=False).lower()
+
+
+def test_default_port_is_com5_and_port_flag_overrides():
+    """(p) the hardcoded serial-port default is COM5 (the terminal prompt
+    default), and --port overrides it without prompting."""
+    assert recorder.DEFAULT_PORT == "COM5"
+
+    class _Args:
+        subject = "sub"; classes = "Zero,One"; reps = None
+        period = None; jitter = None; port = None
+
+    # accept every default (empty input) -> the port default is COM5
+    cfg = recorder.interview(_Args, input_fn=lambda *_: "",
+                             out=lambda *a, **k: None)
+    assert cfg["port"] == "COM5"
+    # --port wins in the terminal path and is never prompted for
+    _Args.port = "COM9"
+    cfg2 = recorder.interview(_Args, input_fn=lambda *_: "",
+                              out=lambda *a, **k: None)
+    assert cfg2["port"] == "COM9"
 
 
 # =========================================================================
