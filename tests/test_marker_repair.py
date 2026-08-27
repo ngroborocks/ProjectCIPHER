@@ -241,15 +241,39 @@ def test_omar_broken_sessions_are_unreliable(omar):
 # --------------------------------------------------------------------------
 
 class _FakeRec:
-    def __init__(self, signals, markers, sr_est=C.SR, packet_drops=0):
+    """Stub with the fields marker_repair reads.
+
+    `control` is [(sample, code), ...]; the default empty list is the digit-era
+    shape -- no PAUSE/RESUME, so cue_segments() returns one segment spanning the
+    file and every path below behaves as it did before segmentation existed.
+    """
+
+    def __init__(self, signals, markers, sr_est=C.SR, packet_drops=0, control=()):
         self.signals = signals
         self.markers = np.asarray(markers, int)
         self.sr_est = sr_est
         self.packet_drops = packet_drops
+        self.control_idx = np.array([i for i, _ in control], int)
+        self.control_code = np.array([c for _, c in control], float)
 
     @property
     def n(self):
         return self.signals.shape[1]
+
+    def _ctrl(self, name):
+        return self.control_idx[self.control_code == C.MARKER_CODES[name]]
+
+    @property
+    def pauses(self):
+        return self._ctrl("PAUSE")
+
+    @property
+    def resumes(self):
+        return self._ctrl("RESUME")
+
+    @property
+    def ignores(self):
+        return self._ctrl("IGNORE")
 
 
 def _burst_recording(period, phase, n_cues=60, amp=40.0, seed=0):

@@ -48,6 +48,16 @@ def period_from_markers(rec):
     or double presses), or when the fit lands implausibly far from the prior.
     """
     mk = np.asarray(rec.markers, dtype=float)
+    # Fit inside the longest cueing segment. A pause gap is a 20-430 s step in
+    # an otherwise straight line, which blows the residual past
+    # PERIOD_FIT_MAX_RESID_S and would discard a perfectly measurable period.
+    # With no control markers there is one segment spanning the file, so this
+    # is a no-op for every digit-era session.
+    segs = cue_segments(rec)
+    if len(segs) > 1:
+        sid = segment_of(mk.astype(int), segs)
+        biggest = max(range(len(segs)), key=lambda k: int((sid == k).sum()))
+        mk = mk[sid == biggest]
     if len(mk) < C.PERIOD_FIT_MIN_MARKERS:
         return None
     k = np.arange(len(mk))
@@ -115,17 +125,126 @@ def grid_markers(n_samples, period, phase):
     return np.arange(phase, n_samples - int(period), period).round().astype(int)
 
 
+def cue_segments(rec):
+    """Sample bounds of the stretches where cueing was RUNNING.
+
+    A PAUSE stops cueing and the matching RESUME restarts it, so the gap
+    between them holds no stimuli -- only the operator sorting something out.
+    Returns [(start, end), ...] half-open in samples, covering the whole file
+    when the session recorded no control markers (every digit-era session).
+
+    PAUSE and RESUME are read as an alternating sequence rather than zipped
+    pairwise, so an unmatched trailing PAUSE (recording stopped while paused)
+    or a RESUME with no PAUSE before it cannot silently swallow a segment.
+    """
+    events = sorted([(int(i), "pause") for i in rec.pauses] +
+                    [(int(i), "resume") for i in rec.resumes])
+    segs, start, running = [], 0, True
+    for idx, kind in events:
+        if kind == "pause" and running:
+            segs.append((start, idx)); running = False
+        elif kind == "resume" and not running:
+            start, running = idx, True
+    if running:
+        segs.append((start, rec.n))
+    return [(a, b) for a, b in segs if b > a]
+
+
+def segment_of(markers, segments):
+    """Index of the segment each marker falls in; -1 if it falls in a pause gap."""
+    markers = np.asarray(markers)
+    out = np.full(len(markers), -1, int)
+    for k, (a, b) in enumerate(segments):
+        out[(markers >= a) & (markers < b)] = k
+    return out
+
+
+def _grid_ok(imi):
+    """Do these intervals look like one programmed cue grid?
+
+    Judged against the segment's OWN median, not a fixed wall-clock constant:
+    the question here is 'is this a regular grid', and a session cued at
+    4.008 s is exactly as regular as one cued at 5.008 s. Whether a particular
+    interval is a double press is a different question, asked by qc.trial_mask
+    against C.QC_IMI_PERIOD_FRAC of that same measured period.
+    """
+    med = float(np.median(imi))
+    lo, hi = C.CUE_PERIOD_RANGE_S
+    if not (lo <= med <= hi):
+        return False, med, int(len(imi))
+    bad = int(np.sum(np.abs(imi - med) > C.CUE_GRID_MAX_JITTER_S))
+    return bad == 0, med, bad
+
+
 def validate_markers(rec):
-    """Return dict describing whether existing markers look like the stimulus grid."""
-    mk = rec.markers
+    """Does this session's cue column look like the stimulus grid?
+
+    Validated WITHIN each cueing segment. A pause opens a gap of 20-430 s
+    between two perfectly good cues; judging the session on that gap rejected
+    8 of the 20 word sessions and replaced their real markers with a
+    reconstructed grid that ran straight through the pause. The gap across a
+    pause boundary is not evidence about the grid, so it is never inspected.
+    """
+    mk = np.asarray(rec.markers)
     if len(mk) < 2:
-        return {"ok": False, "reason": f"{len(mk)} markers"}
-    imi = np.diff(mk) / C.SR
-    bad = np.sum((imi < C.QC_MIN_IMI_S) | (imi > C.CUE_PERIOD_S * 1.1))
-    return {"ok": bad == 0 and len(mk) >= 50,
-            "n": len(mk), "imi_med": float(np.median(imi)),
-            "imi_min": float(imi.min()), "imi_max": float(imi.max()),
-            "irregular": int(bad), "first": int(mk[0])}
+        return {"ok": False, "reason": f"{len(mk)} markers", "n": len(mk)}
+    segs = cue_segments(rec)
+    sid = segment_of(mk, segs)
+    per_seg, ok, meds, irregular = [], True, [], 0
+    for k in range(len(segs)):
+        in_seg = mk[sid == k]
+        if len(in_seg) < 2:
+            per_seg.append({"segment": k, "n": int(len(in_seg)), "skipped": "too few cues"})
+            continue
+        imi = np.diff(in_seg) / C.SR
+        g_ok, med, bad = _grid_ok(imi)
+        meds.append(med); irregular += 0 if g_ok else bad
+        # A very short run between two pauses is not enough evidence to condemn
+        # a session; it is accepted on the strength of the segments around it.
+        if len(in_seg) >= C.CUE_SEGMENT_MIN and not g_ok:
+            ok = False
+        per_seg.append({"segment": k, "n": int(len(in_seg)), "imi_med": med,
+                        "imi_min": float(imi.min()), "imi_max": float(imi.max()),
+                        "irregular": bad, "ok": bool(g_ok)})
+    orphan = int((sid < 0).sum())          # cues inside a pause gap: never legitimate
+    if orphan:
+        ok = False
+    imi_all = np.diff(mk) / C.SR
+    return {"ok": bool(ok and len(mk) >= 50), "n": int(len(mk)),
+            "n_segments": len(segs), "segments": per_seg,
+            "period_s": float(np.median(meds)) if meds else float("nan"),
+            "irregular": int(irregular), "orphan_cues": orphan,
+            "imi_med": float(np.median(imi_all)),
+            "imi_min": float(imi_all.min()), "imi_max": float(imi_all.max()),
+            "first": int(mk[0])}
+
+
+def drop_pause_edges(markers, rec, n_edge=None):
+    """Discard the cues that straddle every pause boundary.
+
+    The operator pauses because something went wrong and resumes before the
+    subject is settled, so the last cue before a PAUSE and the first cue after
+    a RESUME are both suspect. Returns (kept markers, dropped markers).
+    """
+    n_edge = C.PAUSE_EDGE_DROP if n_edge is None else n_edge
+    mk = np.asarray(markers)
+    if n_edge <= 0 or not len(mk):
+        return mk, np.array([], mk.dtype)
+    segs = cue_segments(rec)
+    if len(segs) < 2:                      # no pause ever happened
+        return mk, np.array([], mk.dtype)
+    sid = segment_of(mk, segs)
+    drop = np.zeros(len(mk), bool)
+    drop[sid < 0] = True                   # anything inside a pause gap
+    for k in range(len(segs)):
+        idx = np.flatnonzero(sid == k)
+        if not idx.size:
+            continue
+        if k > 0:                          # this segment follows a RESUME
+            drop[idx[:n_edge]] = True
+        if k < len(segs) - 1:              # this segment ends at a PAUSE
+            drop[idx[-n_edge:]] = True
+    return mk[~drop], mk[drop]
 
 
 def repair(rec, force=False, period=None):
@@ -135,6 +254,11 @@ def repair(rec, force=False, period=None):
     `period` overrides the estimate (samples); callers that have measured the
     interval elsewhere — a sibling session of the same subject, or a test
     withholding the session's own markers — pass it here.
+
+    Validation and reconstruction are both segment-aware: a pause never
+    invalidates a grid, and a reconstructed grid never crosses one. The
+    returned markers are CUES only — read_brainflow_csv keeps control codes
+    out of rec.markers — so nothing here can hand back a PAUSE as a trial.
     """
     v = validate_markers(rec)
     if period is None:
@@ -144,13 +268,21 @@ def repair(rec, force=False, period=None):
     if rec.packet_drops > 0 or not np.isfinite(rec.sr_est) or abs(rec.sr_est - C.SR) > 2:
         return np.array([], int), {"source": "unreliable", "reason": "stream gaps; grid reconstruction invalid", "validation": v}
     phase, conf = estimate_phase(rec, period)
-    mk = grid_markers(rec.n, period, phase)
-    # A weak fold means the envelope never showed a clear cue-locked burst. The
-    # grid is still the best estimate available, so hand it back — flagged, so
-    # dataset.py can warn rather than silently trusting it.
+    # Reconstruct SEGMENT BY SEGMENT and keep only the grid points that fall
+    # inside a stretch where cueing was actually running. A grid laid across
+    # the whole file would march straight through every pause, inventing a cue
+    # for every period the operator had stopped -- 166 "cues" for one 75-cue
+    # session before this. With no pauses there is one segment spanning the
+    # file and this is exactly the old whole-file grid.
+    segs = cue_segments(rec)
+    full = grid_markers(rec.n, period, phase)
+    keep = segment_of(full, segs) >= 0
+    mk = full[keep]
+    n_phantom = int((~keep).sum())
     source = "reconstructed" if conf >= C.MARKER_CONF_MIN else "low_confidence"
     info = {"source": source, "period": period, "phase": phase,
-            "confidence": conf, "n": len(mk), "validation": v}
+            "confidence": conf, "n": len(mk), "validation": v,
+            "n_segments": len(segs), "grid_points_in_pauses_dropped": n_phantom}
     if len(rec.markers) >= 2:          # compare against whatever was there
         off = (mk[0] - rec.markers[0]) % int(round(period))
         off = min(off, int(round(period)) - off)

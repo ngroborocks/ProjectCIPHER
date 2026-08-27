@@ -115,3 +115,50 @@ def test_leading_zero_rows_are_dropped(tmp_path):
     assert rec.markers.tolist() == expect.tolist(), "markers not re-indexed"
     assert rec.packet_drops == 0, "trimming must not look like a dropped packet"
     assert any("leading all-zero" in s for s in rec.notes)
+
+
+# ---- control markers (Task 12 filter) ------------------------------------
+
+def _with_markers(n_rows, marks):
+    """A valid block whose marker column holds exactly `marks` {row: code}."""
+    d = make_rows(n_rows)
+    d[:, C.MARK_COL] = 0.0
+    for row, code in marks.items():
+        d[row, C.MARK_COL] = code
+    return d
+
+
+def test_control_codes_are_not_cues(tmp_path):
+    """(g) PAUSE/RESUME/IGNORE never appear in rec.markers."""
+    n = 61 * C.SR
+    cue = C.MARKER_CODES["CUE_BASE"]
+    marks = {1000: cue, 2000: C.MARKER_CODES["PAUSE"], 3000: C.MARKER_CODES["RESUME"],
+             4000: cue, 5000: C.MARKER_CODES["IGNORE"], 6000: cue}
+    rec = read_brainflow_csv(write_csv(tmp_path / "ctrl.csv", _with_markers(n, marks)))
+    assert rec.markers.tolist() == [1000, 4000, 6000]
+    assert rec.control_idx.tolist() == [2000, 3000, 5000]
+    assert rec.pauses.tolist() == [2000]
+    assert rec.resumes.tolist() == [3000]
+    assert rec.ignores.tolist() == [5000]
+    assert any("control markers excluded" in s for s in rec.notes)
+
+
+def test_multi_class_cue_codes_are_all_cues(tmp_path):
+    """(h) CUE_BASE + k for several k are cues; only >= MARKER_CTRL_MIN is control."""
+    n = 61 * C.SR
+    base = C.MARKER_CODES["CUE_BASE"]
+    marks = {1000 + 500 * k: base + k for k in range(9)}
+    marks[9000] = C.MARKER_CODES["PAUSE"]
+    rec = read_brainflow_csv(write_csv(tmp_path / "multi.csv", _with_markers(n, marks)))
+    assert len(rec.markers) == 9, "every CUE_BASE + k must count as a cue"
+    assert rec.control_idx.tolist() == [9000]
+
+
+def test_digit_era_file_is_unchanged(tmp_path):
+    """(i) a file carrying only CUE_BASE has no control events and all cues."""
+    n = 61 * C.SR
+    d = make_rows(n)                       # make_rows writes CUE_BASE only
+    rec = read_brainflow_csv(write_csv(tmp_path / "digit.csv", d))
+    assert rec.control_idx.size == 0 and rec.control_code.size == 0
+    assert rec.markers.tolist() == np.flatnonzero(d[:, C.MARK_COL] != 0).tolist()
+    assert not any("control markers" in s for s in rec.notes)

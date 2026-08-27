@@ -61,11 +61,34 @@ BURST_LEN   = int((BURST[1] - BURST[0]) * SR)   # 250
 QC_PEAK_MULT = 5.0                   # trial peak > k * median trial peak -> artifact
 QC_FLAT_UV   = 0.5                   # channel std below this = lost contact
 QC_MIN_IMI_S = 4.5                   # marker spacing below this = double press
+# A double press is an interval far below the interval the session was actually
+# cued at, not below a fixed wall-clock figure. qc.trial_mask() uses
+# QC_IMI_PERIOD_FRAC * (that session's measured cue period) when the caller
+# supplies the period, and falls back to the flat QC_MIN_IMI_S when it does
+# not -- which is what every digit-era caller does, so their behaviour is
+# unchanged. The fraction is set so the two agree on the digit grid:
+# 0.9 * 5.0015 = 4.501 s, i.e. QC_MIN_IMI_S. Harshith - Eat was cued at
+# 4.008 s and lost 74 of 75 trials to the flat threshold; at 0.9 * 4.008 =
+# 3.61 s it loses none.
+QC_IMI_PERIOD_FRAC = 0.9
 
 # ---- labels --------------------------------------------------------------
 CLASSES     = ["Zero", "One", "Two", "Three", "Four",
                "Five", "Six", "Seven", "Eight", "Nine"]
 CLASS_IDX   = {c: i for i, c in enumerate(CLASSES)}
+
+# Word pilot (2026-08-25/26 recordings). A SEPARATE label space from CLASSES:
+# the digit caches, their sealed split and the 74.2 % invariant must not move
+# because a word was added. Canonical capitalisation lives here; the sidecar
+# .cues.json "classes" field is the source of truth for which word a session
+# holds, and its casing varies ("eat" vs "Eat"), so it is matched case-folded
+# against this list.
+WORD_CLASSES = ["Eat", "Food", "Help", "Left", "No",
+                "Pain", "Stop", "Time", "Wash", "Yes"]
+WORD_CLASS_IDX = {c: i for i, c in enumerate(WORD_CLASSES)}
+# Fewest sidecar cues a session must hold to count as a session rather than a
+# fragment (aborted takes left 5 short files across the two word subjects).
+WORD_MIN_CUES = 10
 
 # ---- recording markers (scripts/recorder.py) -----------------------------
 # Codes written to the BrainFlow marker channel by the new cued recorder.
@@ -80,6 +103,27 @@ MARKER_CODES = {
     "RESUME":  91.0,     # cueing resumed
     "IGNORE":  92.0,     # operator flagged the surrounding cues as bad
 }
+# Everything at or above this is a CONTROL event and is never epoched.
+# Derived, not typed twice: it is the lowest non-cue code above.
+MARKER_CTRL_MIN = min(v for k, v in MARKER_CODES.items() if k != "CUE_BASE")
+# Cues adjacent to a pause boundary are discarded: the operator pauses because
+# something went wrong, and resumes before the subject is ready again. One cue
+# on each side of every PAUSE/RESUME pair.
+PAUSE_EDGE_DROP = 1
+
+# ---- cue-grid validation (marker_repair) ---------------------------------
+# A programmed cue grid must sit inside this interval range. This is the guard
+# on "is this a stimulus grid at all", a SEPARATE question from "is this pair
+# of markers a double press" (QC_MIN_IMI_S / QC_IMI_PERIOD_FRAC above). Keeping
+# them separate is what lets a 4.008 s session validate as a real grid instead
+# of being read as 74 double presses.
+CUE_PERIOD_RANGE_S   = (3.0, 8.0)
+# How far one interval may sit from its segment's median before the grid counts
+# as irregular. Wide enough for the recorder's intended +/-0.5 s jitter.
+CUE_GRID_MAX_JITTER_S = 0.75
+# Fewest cues in a segment worth validating as a grid; shorter runs between two
+# pauses are accepted on the strength of the segments around them.
+CUE_SEGMENT_MIN       = 3
 
 # ---- data layout ---------------------------------------------------------
 # Root containing <Subject>_Recording*/ trees of BrainFlow CSVs.
@@ -91,7 +135,18 @@ SUBJECTS    = {
     # (Harshith_Recording_edited has hand-placed grids for 2/3/4/5; Four is +0.5 s off.)
     "harshith": "Harshith_Recording",
     "omar":     "Omar_recoding_edited",
+    # WORD trees: one word per session, labels from each session's sidecar
+    # .cues.json. dataset.build_subject() cannot read these -- it enumerates
+    # CLASSES and labels files by folder name -- so they are built by
+    # scripts/build_words_cache.py into the same .npz schema. Listed here so
+    # DATA_ROOT resolution, dataset.load_subject/train_test/folds/stats and
+    # scripts/audit_data.py all address them by name like any other subject.
+    "harshith_words": "Harshith_Words",
+    "b_words":        "B_Words",
 }
+# The subset of SUBJECTS that scripts/build_words_cache.py owns. Anything here
+# is NOT buildable by dataset.build_subject(); scripts/build_cache.py skips it.
+WORD_SUBJECTS = ("harshith_words", "b_words")
 
 # ---- held-out test -------------------------------------------------------
 # Last TEST_FRAC of every session (in time) is sealed off and never touched

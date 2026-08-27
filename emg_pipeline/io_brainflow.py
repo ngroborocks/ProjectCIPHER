@@ -14,17 +14,33 @@ from . import config as C
 class Recording:
     path: Path
     signals: np.ndarray          # (8, N) float64, uV
-    markers: np.ndarray          # (M,) sample indices of nonzero marker rows
+    markers: np.ndarray          # (M,) sample indices of CUE rows -- never control
     timestamps: np.ndarray       # (N,)
     packet_drops: int
     sr_est: float
     packet_drop_idx: np.ndarray = field(default_factory=lambda: np.array([], int))
     notes: list = field(default_factory=list)
+    # Control events (code >= C.MARKER_CTRL_MIN): operator actions, not stimuli.
+    # Kept beside the cues so marker_repair can segment the session at pauses,
+    # and never returned in `markers`, so nothing downstream can epoch one.
+    control_idx: np.ndarray = field(default_factory=lambda: np.array([], int))
+    control_code: np.ndarray = field(default_factory=lambda: np.array([], float))
 
     @property
     def n(self): return self.signals.shape[1]
     @property
     def duration_s(self): return self.n / C.SR
+
+    def _ctrl(self, name):
+        code = C.MARKER_CODES[name]
+        return self.control_idx[self.control_code == code]
+
+    @property
+    def pauses(self): return self._ctrl("PAUSE")
+    @property
+    def resumes(self): return self._ctrl("RESUME")
+    @property
+    def ignores(self): return self._ctrl("IGNORE")
 
 
 def read_brainflow_csv(path, min_seconds=60.0) -> Recording:
@@ -46,13 +62,27 @@ def read_brainflow_csv(path, min_seconds=60.0) -> Recording:
     if d.shape[0] < min_seconds * C.SR:
         raise ValueError(f"{path.name}: only {d.shape[0]/C.SR:.1f}s, fragment")
     sig = d[:, C.EMG_COLS].T.astype(np.float64)
-    mk  = np.flatnonzero(d[:, C.MARK_COL] != 0)
+    # Split the marker column by CODE, not merely by "nonzero". A cue is
+    # CUE_BASE + k for class k; everything at or above C.MARKER_CTRL_MIN is a
+    # PAUSE/RESUME/IGNORE the operator raised and must never become a trial.
+    # Digit-era files only ever carry CUE_BASE, so `markers` is unchanged there.
+    mv  = d[:, C.MARK_COL]
+    nz  = np.flatnonzero(mv != 0)
+    is_ctrl = mv[nz] >= C.MARKER_CTRL_MIN
+    mk  = nz[~is_ctrl]
+    ctrl_idx, ctrl_code = nz[is_ctrl], mv[nz[is_ctrl]]
     ts  = d[:, C.TS_COL]
     drop_idx = np.flatnonzero((np.diff(d[:, C.PKT_COL]) % 256) != 1)
     drops = int(len(drop_idx))
     span = ts[-1] - ts[0]
     sr_est = d.shape[0] / span if span > 0 else float("nan")
-    rec = Recording(path, sig, mk, ts, drops, sr_est, packet_drop_idx=drop_idx)
+    rec = Recording(path, sig, mk, ts, drops, sr_est, packet_drop_idx=drop_idx,
+                    control_idx=ctrl_idx, control_code=ctrl_code)
+    if ctrl_idx.size:
+        seen = {name: int((ctrl_code == code).sum())
+                for name, code in C.MARKER_CODES.items() if code >= C.MARKER_CTRL_MIN}
+        rec.notes.append("control markers excluded from cues: "
+                         + ", ".join(f"{k} {v}" for k, v in seen.items() if v))
     if n_lead:
         rec.notes.append(f"dropped {n_lead} leading all-zero EMG rows")
     if abs(sr_est - C.SR) > 2:
