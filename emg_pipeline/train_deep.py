@@ -79,7 +79,8 @@ def main():
     (X, y, s, o, sp), (Xte, yte, ste, ote, _), meta = train_test(a.subject)
     classes = np.unique(y); remap = {c: i for i, c in enumerate(classes)}
     y = np.vectorize(remap.get)(y); yte = np.vectorize(remap.get)(yte)
-    labels = [C.CLASSES[c] for c in classes]
+    names = C.WORD_CLASSES if a.subject in C.WORD_LABEL_SUBJECTS else C.CLASSES
+    labels = [names[c] for c in classes]
     print(f"augment={not a.no_augment}  pool={a.pool}  seeds={a.seeds}  epoch_len={X.shape[2]}  cache={C.CACHE_DIR}")
     t0 = time.time(); fm = []; fold_s = []
     for k, (tr, te) in enumerate(folds(y, s, o, a.mode, split=sp)):

@@ -71,6 +71,18 @@ QC_MIN_IMI_S = 4.5                   # marker spacing below this = double press
 # 4.008 s and lost 74 of 75 trials to the flat threshold; at 0.9 * 4.008 =
 # 3.61 s it loses none.
 QC_IMI_PERIOD_FRAC = 0.9
+# ...and the grid the fraction is taken of is the SHORTEST interval the session
+# was actually cued at, which on a jittered grid is period - jitter, not period.
+# The cued recorder jitters the inter-cue interval by +/-0.5 s (subject V,
+# 2026-08-27: measured IMIs span 4.50-5.51 s). Against 0.9 * median alone, a
+# session whose median drifted up to 5.09 s put its threshold at 4.58 s and read
+# 5 perfectly ordinary short-jitter intervals as double presses. Callers that
+# measure the jitter pass it to qc.trial_mask; the default is 0.0, i.e. a rigid
+# grid, so every digit-era and word-pilot caller is byte-identical.
+QC_IMI_JITTER_S_DEFAULT = 0.0
+# Percentile half-spread used to MEASURE a session's jitter from its own
+# intervals (a double press cannot move p10/p90 the way it moves the minimum).
+QC_JITTER_PCTL = (10.0, 90.0)
 
 # ---- labels --------------------------------------------------------------
 CLASSES     = ["Zero", "One", "Two", "Three", "Four",
@@ -143,10 +155,24 @@ SUBJECTS    = {
     # scripts/audit_data.py all address them by name like any other subject.
     "harshith_words": "Harshith_Words",
     "b_words":        "B_Words",
+    # INTERLEAVED word tree: subject V, 2026-08-27, ten sessions, all ten words
+    # shuffled inside every session. Same label space as the word pilot, but a
+    # session is no longer a word, so `session` in the .npz is the recording and
+    # --mode session (GroupKFold on it) is finally a meaningful protocol.
+    "v_words":        "V_Words",
 }
 # The subset of SUBJECTS that scripts/build_words_cache.py owns. Anything here
 # is NOT buildable by dataset.build_subject(); scripts/build_cache.py skips it.
 WORD_SUBJECTS = ("harshith_words", "b_words")
+# The subset that scripts/build_interleaved_cache.py owns: many words per
+# session, so build_words_cache.py cannot read them either (it keys sessions by
+# word and requires exactly one class in the sidecar). Kept OUT of
+# WORD_SUBJECTS on purpose -- scripts/words_pilot.py iterates that tuple and its
+# one-word-per-session confound would be nonsense here.
+INTERLEAVED_SUBJECTS = ("v_words",)
+# Everything with word labels rather than digit labels, for callers that only
+# need to know which name list to print.
+WORD_LABEL_SUBJECTS = WORD_SUBJECTS + INTERLEAVED_SUBJECTS
 
 # ---- held-out test -------------------------------------------------------
 # Last TEST_FRAC of every session (in time) is sealed off and never touched

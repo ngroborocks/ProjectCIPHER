@@ -188,6 +188,10 @@ def build_session(sidecar_path, side):
 
 
 def build(name, out_dir=C.CACHE_DIR, min_trials=50):
+    if name in C.INTERLEAVED_SUBJECTS:
+        raise SystemExit(f"{name} has all ten words inside every session; this "
+                         f"builder keys sessions by word. Use "
+                         f"scripts/build_interleaved_cache.py {name}")
     root = C.DATA_ROOT / C.SUBJECTS[name]
     print(f"\n== {name}  ({root})")
     found = {}

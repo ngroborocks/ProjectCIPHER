@@ -25,6 +25,13 @@ class Recording:
     # and never returned in `markers`, so nothing downstream can epoch one.
     control_idx: np.ndarray = field(default_factory=lambda: np.array([], int))
     control_code: np.ndarray = field(default_factory=lambda: np.array([], float))
+    # The code written at each row of `markers`, i.e. C.MARKER_CODES["CUE_BASE"]
+    # + k for class k of the SESSION'S OWN class list. Digit-era files write a
+    # bare CUE_BASE for every cue, so this is all-ones there and carries no
+    # information; the cued recorder writes the real class index, which lets a
+    # builder cross-check the sidecar label it trusts against the marker the
+    # hardware actually recorded. Additive: nothing reads it unless it asks.
+    cue_code: np.ndarray = field(default_factory=lambda: np.array([], float))
 
     @property
     def n(self): return self.signals.shape[1]
@@ -77,7 +84,8 @@ def read_brainflow_csv(path, min_seconds=60.0) -> Recording:
     span = ts[-1] - ts[0]
     sr_est = d.shape[0] / span if span > 0 else float("nan")
     rec = Recording(path, sig, mk, ts, drops, sr_est, packet_drop_idx=drop_idx,
-                    control_idx=ctrl_idx, control_code=ctrl_code)
+                    control_idx=ctrl_idx, control_code=ctrl_code,
+                    cue_code=mv[mk])
     if ctrl_idx.size:
         seen = {name: int((ctrl_code == code).sum())
                 for name, code in C.MARKER_CODES.items() if code >= C.MARKER_CTRL_MIN}

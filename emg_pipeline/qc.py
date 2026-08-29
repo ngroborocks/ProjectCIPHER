@@ -23,25 +23,48 @@ RULE_ORDER = ("amplitude", "flat", "imi", "packet")
 REASON_OK = "ok"
 
 
-def imi_threshold_s(cue_period_s=None):
+def measure_jitter_s(markers):
+    """A session's own cue jitter, in seconds, from its inter-marker intervals.
+
+    Half the C.QC_JITTER_PCTL spread of the intervals. Percentiles, not the
+    min/max, because a genuine double press sits below every real interval and
+    would inflate a range-based estimate into excusing itself. On a rigid grid
+    this is ~0 and imi_threshold_s() collapses to the old behaviour.
+    """
+    mk = np.asarray(markers)
+    if len(mk) < 3:
+        return C.QC_IMI_JITTER_S_DEFAULT
+    imi = np.diff(mk) / C.SR
+    lo, hi = np.percentile(imi, C.QC_JITTER_PCTL)
+    return float(max(hi - lo, 0.0) / 2.0)
+
+
+def imi_threshold_s(cue_period_s=None, cue_jitter_s=None):
     """Seconds below which two cues are a double press, not two trials.
 
-    With a measured cue period this is C.QC_IMI_PERIOD_FRAC of it, because a
-    double press is short *relative to the grid the session was cued at*. With
-    no period supplied it is the flat C.QC_MIN_IMI_S -- the digit-era default,
-    and what every caller that does not measure a period still gets.
+    With a measured cue period this is C.QC_IMI_PERIOD_FRAC of the SHORTEST
+    interval the session was cued at -- period - jitter -- because a double
+    press is short relative to the grid the session was actually cued at, and
+    on a jittered grid the short end of that grid is a legitimate interval, not
+    a fault. With no period supplied it is the flat C.QC_MIN_IMI_S: the
+    digit-era default, and what every caller that measures nothing still gets.
 
-    The two agree on the digit grid (0.9 * 5.0015 = 4.501 s ~ 4.5 s). They part
-    company on Harshith - Eat, cued at 4.008 s, where the flat threshold called
-    74 of 75 real cues double presses and this one calls none.
+    The variants agree where they should. Rigid digit grid, no jitter:
+    0.9 * 5.0015 = 4.501 s ~ C.QC_MIN_IMI_S. Harshith - Eat, cued at 4.008 s:
+    3.61 s, where the flat threshold called 74 of 75 real cues double presses.
+    Subject V, cued at 5.0015 +/- 0.5 s with a session median of 5.088 s:
+    0.9 * (5.088 - 0.387) = 4.23 s, below the 4.50 s short end of the jitter
+    and far above any real double press.
     """
     if cue_period_s is None or not np.isfinite(cue_period_s):
         return C.QC_MIN_IMI_S
-    return C.QC_IMI_PERIOD_FRAC * float(cue_period_s)
+    if cue_jitter_s is None or not np.isfinite(cue_jitter_s):
+        cue_jitter_s = C.QC_IMI_JITTER_S_DEFAULT
+    return C.QC_IMI_PERIOD_FRAC * (float(cue_period_s) - float(cue_jitter_s))
 
 
 def trial_mask(X, markers, x_filtered=None, packet_drop_idx=None,
-               segment=None, cue_period_s=None):
+               segment=None, cue_period_s=None, cue_jitter_s=None):
     """X: (n, ch, L) epochs.
 
     segment       (n,) optional segment id per trial (marker_repair.segment_of).
@@ -50,8 +73,13 @@ def trial_mask(X, markers, x_filtered=None, packet_drop_idx=None,
                   to, so the legitimate 20-430 s gap across a pause boundary is
                   never read as a timing fault. Default None = one segment.
     cue_period_s  optional measured cue period; see imi_threshold_s().
+    cue_jitter_s  optional measured cue jitter (measure_jitter_s()). The cued
+                  recorder jitters the inter-cue interval by +/-0.5 s, so the
+                  shortest LEGITIMATE interval is period - jitter and the
+                  double-press threshold has to be taken below that, not below
+                  the median. Defaults to 0 = a rigid grid.
 
-    Both default to the digit-era behaviour, so callers that pass neither get
+    All three default to the digit-era behaviour, so callers that pass none get
     byte-identical results to before.
 
     Returns (keep, counts, reason):
@@ -74,7 +102,7 @@ def trial_mask(X, markers, x_filtered=None, packet_drop_idx=None,
     tests = {
         "amplitude": (peak > thr).any(axis=1),
         "flat": (X.std(axis=2) < C.QC_FLAT_UV).any(axis=1),
-        "imi": imi < imi_threshold_s(cue_period_s),
+        "imi": imi < imi_threshold_s(cue_period_s, cue_jitter_s),
         "packet": np.zeros(n, bool),
     }
     if packet_drop_idx is not None and len(packet_drop_idx):

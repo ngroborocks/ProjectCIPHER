@@ -29,7 +29,9 @@ def main():
     ap.add_argument("--model", default="svm_rbf"); ap.add_argument("--feature", default="hudgins")
     a = ap.parse_args()
     (X, y, s, o, sp), (Xte, yte, _, _, _), meta = train_test(a.subject)
-    classes = np.unique(y); labels = [C.CLASSES[c] for c in classes]
+    classes = np.unique(y)
+    names = C.WORD_CLASSES if a.subject in C.WORD_LABEL_SUBJECTS else C.CLASSES
+    labels = [names[c] for c in classes]
     print(f"{a.subject}: train={X.shape} test={Xte.shape} classes={labels}  chance={100/len(classes):.1f}%\n")
     results = {}
     for fn in a.features:
