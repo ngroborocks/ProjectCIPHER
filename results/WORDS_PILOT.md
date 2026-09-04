@@ -223,6 +223,16 @@ Confusion matrix, `riemann/lda`, summed over the 5 folds:
 
 ## 4. Confound control — is this decoding, or session identity?
 
+> **Note (4 Sep 2026).** The figures in this section predate commit `d710980`, which
+> made `words_pilot.load_window` seal each session with `dataset.seal_split()` (the
+> cache's own rule) instead of `int(0.8 n)`. The difference is 1–3 trials per word
+> (Harshith 578 → 580, B 749 → 752 train trials); no figure moves by more than
+> 1.1 points, and DC-only stays at 98 %. For the digit subjects the current values
+> are in `results/confound_<subject>.json` and `results/RESULTS.html`; for the word
+> pilot, `results/WORDS_PILOT.json` has not been re-run, so this section and the
+> pilot columns of `RESULTS.html` still show the earlier values until
+> `scripts/words_pilot.py` is run again.
+
 `confound.py`'s three windows, run through the same hudgins + LDA and the same blocked
 CV. BURST is the window the real model uses; REST is a second of quiet 3–4 s after the
 cue, which should be at chance; DC-only is the per-channel mean and sd of the *raw,

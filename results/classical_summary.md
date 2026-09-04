@@ -179,6 +179,14 @@ definitions mid-sweep, which is the tuning Task 8 rules out.
 
 ## Confound control — is this decoding, or session identity?
 
+> **Note (4 Sep 2026).** The figures in this section predate commit `d710980`,
+> which made the confound probe seal each session with `dataset.seal_split()`
+> (the cache's own rule) instead of `int(0.8 n)`. The difference is 1–3 trials
+> per class; no figure moves by more than 1.1 points (Harshith burst
+> 60.5 → 60.7 %, rest 37.2 → 37.7 %; Omar unchanged; DC-only stays 100 %). The
+> current values are in `results/confound_<subject>.json` (written by
+> `python -m emg_pipeline.confound <subject> --json`) and `results/RESULTS.html`.
+
 Same model in all three rows (hudgins + LDA, blocked CV); only the window
 changes. Digits were recorded one per session, so anything that identifies the
 session also identifies the digit.

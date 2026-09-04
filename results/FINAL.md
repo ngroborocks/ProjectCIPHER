@@ -174,6 +174,13 @@ every digit was recorded in its own session, so anything that identifies the
 session also identifies the label. The confound control (hudgins + LDA, same
 folds) reads:
 
+> **Note (4 Sep 2026).** These confound figures predate commit `d710980`,
+> which made the probe seal each session with `dataset.seal_split()` (the
+> cache's own rule) instead of `int(0.8 n)`. The difference is 1–3 trials per
+> class; no figure moves by more than 1.1 points (Harshith burst 60.5 → 60.7 %,
+> rest 37.2 → 37.7 %; Omar unchanged; DC-only stays 100 %). The current values
+> are in `results/confound_<subject>.json` and `results/RESULTS.html`.
+
 | window | Harshith | Omar |
 |---|---:|---:|
 | BURST [0.2, 1.2] s — the operating point | 60.5 % | 82.6 % |
