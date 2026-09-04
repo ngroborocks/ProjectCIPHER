@@ -33,7 +33,7 @@ from scipy.stats import binomtest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emg_pipeline import config as C
-from emg_pipeline.dataset import load_subject, folds
+from emg_pipeline.dataset import load_subject, folds, seal_split
 from emg_pipeline.filters import emg_filter
 from emg_pipeline.epoching import cut
 from emg_pipeline.features import hudgins, burst_window
@@ -85,10 +85,9 @@ def load_window(name, window, dc_only=False):
                                 cue_jitter_s=measure_jitter_s(kept))
         ep, kept = ep[keep], kept[keep]
         lab = np.array([C.WORD_CLASS_IDX[label_of[int(m)]] for m in kept])
-        # sealing rule, transcribed from dataset.build_subject()
-        n_test = int(round(C.TEST_FRAC * len(ep)))
-        n = len(ep) - n_test
-        sp.append(np.full(n, "train", dtype="<U5"))
+        split = seal_split(np.full(len(ep), sid))              # the cache's own rule
+        n = int((split == "train").sum())
+        sp.append(split[:n].astype("<U5"))
         if dc_only:
             raw = rec.signals; L = ep.shape[2]; off = int(window[0] * C.SR)
             X.append(np.asarray([np.r_[raw[:, m + off:m + off + L].mean(1),

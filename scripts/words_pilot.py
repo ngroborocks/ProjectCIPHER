@@ -22,7 +22,7 @@ from scipy.stats import binomtest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emg_pipeline import config as C
-from emg_pipeline.dataset import load_subject, folds
+from emg_pipeline.dataset import load_subject, folds, seal_split
 from emg_pipeline.filters import emg_filter
 from emg_pipeline.epoching import cut
 from emg_pipeline.features import FEATURE_SETS, hudgins, burst_window
@@ -132,9 +132,9 @@ def load_window(name, words, window, dc_only=False):
     """confound.load_window() for a word subject.
 
     Transcribed from emg_pipeline/confound.py: same windows, same hudgins/LDA,
-    same head-truncation seal. Only the session discovery and the cue times
-    differ -- one word per session, cue times from the sidecar (see
-    build_words_cache) instead of C.CLASSES + repair().
+    same seal (dataset.seal_split, then keep the head). Only the session
+    discovery and the cue times differ -- one word per session, cue times via
+    build_words_cache.session_markers instead of C.CLASSES + repair().
     """
     root = C.DATA_ROOT / C.SUBJECTS[name]
     found = {}
@@ -153,10 +153,10 @@ def load_window(name, words, window, dc_only=False):
         ep, kept = cut(xf, mk, window)
         if len(ep) < 50:
             print(f"  {w:6}: only {len(ep)} epochs fit {window}, skipping"); continue
-        lab_all = np.full(len(ep), "train", dtype="<U5")
-        n = int(len(ep) * (1 - C.TEST_FRAC)); lab_all[n:] = "test"
+        split = seal_split(np.full(len(ep), sid))              # the cache's own rule
+        n = int((split == "train").sum())
         ep = ep[:n]                                            # respect the sealed split
-        sp.append(lab_all[:len(ep)])
+        sp.append(split[:n].astype("<U5"))
         if dc_only:
             raw = rec.signals
             L = ep.shape[2]

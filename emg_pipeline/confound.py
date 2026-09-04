@@ -12,7 +12,7 @@ prints a table.
 """
 import numpy as np
 from . import config as C
-from .dataset import folds, discover
+from .dataset import folds, discover, seal_split
 from .filters import emg_filter
 from .marker_repair import repair
 from .epoching import cut
@@ -36,13 +36,14 @@ def load_window(subject, window, dc_only=False, min_trials=50):
         if len(ep) < min_trials:      # too few cues leave room for this window
             print(f"  {lab:6}: only {len(ep)} epochs fit {window}, skipping")
             continue
-        # label every epoch, then keep only the head: the labels handed to
-        # folds() are the ones this truncation is claiming to produce, so
-        # dropping the truncation trips the guard instead of leaking silently.
-        lab_all = np.full(len(ep), "train", dtype="<U5")
-        n = int(len(ep) * (1 - C.TEST_FRAC)); lab_all[n:] = "test"
+        # Seal with the cache's own rule (dataset.seal_split: the last TEST_FRAC
+        # of this session, in time) and keep only the head. The split labels
+        # handed to folds() are the ones this truncation produces, so dropping
+        # the truncation trips the guard instead of leaking silently.
+        split = seal_split(np.full(len(ep), sid))
+        n = int((split == "train").sum())
         ep = ep[:n]                                            # respect the sealed split
-        sp.append(lab_all[:len(ep)])
+        sp.append(split[:n].astype("<U5"))
         if dc_only:
             raw = rec.signals[:, :]
             feats = [np.r_[raw[:, m:m + ep.shape[2]].mean(1), raw[:, m:m + ep.shape[2]].std(1)] for m in kept[:n]]
