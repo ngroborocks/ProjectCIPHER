@@ -14,7 +14,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emg_pipeline import config as C
 
-SUBJ = {"harshith_words": "Harshith", "b_words": "B"}
 ARM_DESC = {
     "scratch":  ("random", "everything", "what `train_deep.py` does today"),
     "finetune": ("digit checkpoint", "everything", "pretrained, then adapted"),
@@ -108,7 +107,7 @@ def main():
     for s in subs:
         S = R[s]["summary"]
         runs = R[s]["runs"]
-        A(f"### {SUBJ[s]} — `{s}`")
+        A(f"### {C.WORD_SUBJECT_TITLES[s]} — `{s}`")
         A("")
         A("| train data | trials/fold | " + " | ".join(f"`{a}`" for a in arms) + " |")
         A("|---|---|" + "---|" * len(arms))
@@ -139,7 +138,7 @@ def main():
     A("")
     for s in subs:
         P = R[s]["paired"]
-        A(f"### {SUBJ[s]}")
+        A(f"### {C.WORD_SUBJECT_TITLES[s]}")
         A("")
         A("| comparison | train data | delta (pts) | sd of pair deltas | wins | t | p |")
         A("|---|---|---|---|---|---|---|")
@@ -167,7 +166,7 @@ def main():
     lo, hi = min(allv), max(allv)
     for s in subs:
         S = R[s]["summary"]
-        A(f"**{SUBJ[s]}**")
+        A(f"**{C.WORD_SUBJECT_TITLES[s]}**")
         A("")
         A("```")
         A(f"{'data':>6}  {'arm':<9} {'acc':>6}")
@@ -181,7 +180,7 @@ def main():
     A("**Pretraining buys the most when word data is scarcest, and the advantage decays as")
     A("data accumulates.** The paired deltas trace it directly:")
     A("")
-    A("| train data | " + " | ".join(SUBJ[s] for s in subs) + " |")
+    A("| train data | " + " | ".join(C.WORD_SUBJECT_TITLES[s] for s in subs) + " |")
     A("|---|" + "---|" * len(subs))
     for f in fracs:
         cells = []
@@ -217,8 +216,8 @@ def main():
         best[s] = pv
     A("Initialising the CNN-LSTM from a digit-trained `Branch` gives a real but shrinking")
     A("advantage on the word task: about")
-    A(f"{100*best[subs[0]]['mean_delta']:+.1f} points for {SUBJ[subs[0]]} and")
-    A(f"{100*best[subs[1]]['mean_delta']:+.1f} points for {SUBJ[subs[1]]} at a quarter of the")
+    A(f"{100*best[subs[0]]['mean_delta']:+.1f} points for {C.WORD_SUBJECT_TITLES[subs[0]]} and")
+    A(f"{100*best[subs[1]]['mean_delta']:+.1f} points for {C.WORD_SUBJECT_TITLES[subs[1]]} at a quarter of the")
     A("training data, falling to nothing by the time the full set is available. Using the digit")
     A("features frozen is clearly worse than training from scratch. Because all three arms")
     A("share the one-word-per-session confound in equal measure, these between-arm differences")

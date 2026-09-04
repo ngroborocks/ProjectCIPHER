@@ -17,15 +17,12 @@ from words_pilot import CHANNELS, FEATURES
 
 from emg_pipeline.classical import MODELS
 
-SUBJ_TITLE = {"harshith_words": "Harshith", "b_words": "B"}
-
-
 def pct(x): return f"{100 * x:.1f}%"
 
 
 def counts_section(R, name):
     rows = R[name]["counts"]
-    L = [f"### {SUBJ_TITLE[name]} — `{name}`", "",
+    L = [f"### {C.WORD_SUBJECT_TITLES[name]} — `{name}`", "",
          "| word | cues | markers | seg | cue period | drops (per reason) | train | **sealed test** | total |",
          "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -212,10 +209,10 @@ def main():
     A("")
     for key, name in (("harshith_words@10", "harshith_words"), ("b_words@10", "b_words")):
         s = R["sweep"][key]
-        A(f"### {SUBJ_TITLE[name]} — {len(s['words'])} words, n = {s['n_train']} train trials")
+        A(f"### {C.WORD_SUBJECT_TITLES[name]} — {len(s['words'])} words, n = {s['n_train']} train trials")
         A("")
         L.extend(sweep_table(s["cells"], s["chance"],
-                             f"{SUBJ_TITLE[name]}: accuracy % (mean ± sd over 5 folds)"))
+                             f"{C.WORD_SUBJECT_TITLES[name]}: accuracy % (mean ± sd over 5 folds)"))
         best = s["best"]; b = s["cells"][best]
         p = s.get("permutation", {})
         A(f"**Best (deterministic models only):** `{best}` — **{pct(b['acc'][0])} ± "
@@ -281,7 +278,7 @@ def main():
         for src, dst in (("b_words", "harshith_words"), ("harshith_words", "b_words")):
             raw = R["cross"][f"{src}->{dst}{tag}"]
             rc = R["cross"][f"{src}->{dst}{tag}+rc"]
-            arrow = f"{SUBJ_TITLE[src]} → {SUBJ_TITLE[dst]}"
+            arrow = f"{C.WORD_SUBJECT_TITLES[src]} → {C.WORD_SUBJECT_TITLES[dst]}"
             for k in [k for k in raw if not k.startswith("_")]:
                 f, m = k.split("/")
                 A(f"| {arrow} | `{f}` | `{m}` | {pct(raw[k]['acc'])} | {raw[k]['p_binom']:.2g} | "
@@ -290,8 +287,8 @@ def main():
         A("")
         for src, dst in (("b_words", "harshith_words"), ("harshith_words", "b_words")):
             raw = R["cross"][f"{src}->{dst}{tag}"]
-            A(f"Trained on {raw['_n_train']} {SUBJ_TITLE[src]} train trials, evaluated on all")
-            A(f"{raw['_n_test']} {SUBJ_TITLE[dst]} trials.")
+            A(f"Trained on {raw['_n_train']} {C.WORD_SUBJECT_TITLES[src]} train trials, evaluated on all")
+            A(f"{raw['_n_test']} {C.WORD_SUBJECT_TITLES[dst]} trials.")
             A("")
 
     A("### Why the cross-subject number is not \"spent\"")
@@ -319,7 +316,7 @@ def main():
         A(f"- **Ch {i+1}** — {cn}")
     A("")
     for n in C.WORD_SUBJECTS:
-        A(f"### {SUBJ_TITLE[n]}")
+        A(f"### {C.WORD_SUBJECT_TITLES[n]}")
         A("")
         A("| word | 1st channel | *d* | 2nd channel | *d* |")
         A("|---|---|---|---|---|")

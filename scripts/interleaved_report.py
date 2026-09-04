@@ -23,7 +23,7 @@ from emg_pipeline import config as C
 
 MODES = ("blocked", "session")
 # The pilot subjects whose confound numbers this report contrasts against.
-PILOT = {"harshith_words": "Harshith", "b_words": "B"}
+PILOT = C.WORD_SUBJECT_TITLES
 # Non-deterministic across runs (soft-voting over seeded members); it is not
 # allowed to silently take a "best model" slot on a rerun without a warning.
 NONDET = "ensemble"

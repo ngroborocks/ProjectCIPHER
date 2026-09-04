@@ -122,6 +122,10 @@ MARKER_CTRL_MIN = min(v for k, v in MARKER_CODES.items() if k != "CUE_BASE")
 # something went wrong, and resumes before the subject is ready again. One cue
 # on each side of every PAUSE/RESUME pair.
 PAUSE_EDGE_DROP = 1
+# A sidecar cue and its CSV marker row are the same event logged twice; the
+# two sample indices may differ by the one sample it takes to write the row.
+# Both word-cache builders match a cue to a marker within this distance.
+MAX_CUE_SKEW = 2                     # samples (8 ms)
 
 # ---- cue-grid validation (marker_repair) ---------------------------------
 # A programmed cue grid must sit inside this interval range. This is the guard
@@ -173,6 +177,9 @@ INTERLEAVED_SUBJECTS = ("v_words",)
 # Everything with word labels rather than digit labels, for callers that only
 # need to know which name list to print.
 WORD_LABEL_SUBJECTS = WORD_SUBJECTS + INTERLEAVED_SUBJECTS
+# Display titles for the one-word-per-session pilot subjects, shared by the
+# three report renderers under scripts/ so they cannot disagree.
+WORD_SUBJECT_TITLES = {"harshith_words": "Harshith", "b_words": "B"}
 
 # ---- held-out test -------------------------------------------------------
 # Last TEST_FRAC of every session (in time) is sealed off and never touched

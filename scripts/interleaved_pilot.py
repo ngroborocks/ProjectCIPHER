@@ -36,22 +36,15 @@ from emg_pipeline import config as C
 from emg_pipeline.dataset import load_subject, folds
 from emg_pipeline.filters import emg_filter
 from emg_pipeline.epoching import cut
-from emg_pipeline.features import FEATURE_SETS, Riemann, hudgins, burst_window
+from emg_pipeline.features import hudgins, burst_window
 from emg_pipeline.classical import make
+from emg_pipeline.train_classical import featurize
 from emg_pipeline.evaluate import metrics
 from emg_pipeline.qc import measure_jitter_s, trial_mask
 from emg_pipeline.marker_repair import cue_segments, segment_of
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_interleaved_cache as BIC
-
-# Display names only, transcribed from docs/ELECTRODE_PLACEMENT.md. Ch N = Cyton
-# input pin N; do not renumber.
-CHANNELS = ["Zygomaticus major (R)", "Risorius (R)", "Masseter (R)",
-            "Ant. digastric (R chin)", "Submental/suprahyoid (R)",
-            "Levator labii sup. (L)", "Depressor anguli oris (L)",
-            "Depressor labii inf. (L)"]
-
 
 # ---------------------------------------------------------------- data ------
 
@@ -61,12 +54,6 @@ def rows(name, split_want=None):
         return X, y, s, o, sp, meta
     m = sp == split_want
     return X[m], y[m], s[m], o[m], sp[m], meta
-
-
-def featurize(fname, Xtr, Xte):
-    if fname == "riemann":
-        r = Riemann().fit(Xtr); return r.transform(Xtr), r.transform(Xte)
-    f = FEATURE_SETS[fname]; return f(Xtr), f(Xte)
 
 
 # ------------------------------------------------------- confound control ---

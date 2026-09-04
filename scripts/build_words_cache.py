@@ -58,9 +58,6 @@ from emg_pipeline.marker_repair import (
 )
 from emg_pipeline.qc import RULE_ORDER, trial_mask
 
-# A sidecar cue and its CSV marker row are the same event logged twice; they
-# may differ by the one sample it takes to write the row.
-MAX_CUE_SKEW = 2          # samples (8 ms)
 DROP_ORDER = ("no_csv_marker", "pause_edge", "ignored", "off_end", *RULE_ORDER)
 
 
@@ -87,12 +84,12 @@ def sessions(root):
         yield p, word, side, cues
 
 
-def _leading_trim(rec):
+def leading_trim(rec):
     """How many rows read_brainflow_csv trimmed off the front of this file.
 
     Sidecar cue samples index the UNTRIMMED file; rec.markers index the trimmed
     signal. Recovered from the note the reader leaves rather than re-reading the
-    CSV.
+    CSV. Shared with build_interleaved_cache.py.
     """
     for s in rec.notes:
         if "leading all-zero" in s:
@@ -121,7 +118,7 @@ def build_session(sidecar_path, side):
     csv_path = sidecar_path.with_name(side["csv"])
     rec = read_brainflow_csv(csv_path)
     cues = side.get("cues", [])
-    n_lead = _leading_trim(rec)
+    n_lead = leading_trim(rec)
 
     # --- cue times from repair(), never from the sidecar ------------------
     markers, minfo = repair(rec)
@@ -135,7 +132,7 @@ def build_session(sidecar_path, side):
     for i, s in enumerate(want):
         if markers.size:
             d = int(np.min(np.abs(markers - s)))
-            if d <= MAX_CUE_SKEW:
+            if d <= C.MAX_CUE_SKEW:
                 matched[i] = True
                 skew.append(d)
     drops["no_csv_marker"] = int((~matched).sum())

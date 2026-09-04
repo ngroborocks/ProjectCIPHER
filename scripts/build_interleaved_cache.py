@@ -36,7 +36,7 @@ Cue times
 ---------
 From marker_repair.repair(), like every other subject. The sidecar supplies the
 LABEL and the operator's ignore flags, never timing. Cue and marker are matched
-by sample proximity (MAX_CUE_SKEW), which is what carries the label from one to
+by sample proximity (config.MAX_CUE_SKEW), which is what carries the label from one to
 the other; a marker with no cue within that distance cannot be labelled and is
 dropped as `orphan_marker` rather than guessed at.
 
@@ -72,9 +72,9 @@ from emg_pipeline.marker_repair import (
 )
 from emg_pipeline.qc import RULE_ORDER, measure_jitter_s, trial_mask
 
-# A sidecar cue and its CSV marker row are the same event logged twice; they
-# may differ by the one sample it takes to write the row.
-MAX_CUE_SKEW = 2          # samples (8 ms)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_words_cache import leading_trim
+
 DROP_ORDER = ("no_csv_marker", "orphan_marker", "pause_edge", "ignored",
               "off_end", *RULE_ORDER)
 
@@ -104,18 +104,6 @@ def sessions(root):
     return [(p, side, cues) for _, p, side, cues in out]
 
 
-def _leading_trim(rec):
-    """How many rows read_brainflow_csv trimmed off the front of this file.
-
-    Sidecar cue samples index the UNTRIMMED file; rec.markers index the trimmed
-    signal. Recovered from the note the reader leaves.
-    """
-    for s in rec.notes:
-        if "leading all-zero" in s:
-            return int(s.split()[1])
-    return 0
-
-
 def build_session(sidecar_path, side):
     """Epoch one interleaved session and account for every sidecar cue.
 
@@ -125,7 +113,7 @@ def build_session(sidecar_path, side):
     csv_path = sidecar_path.with_name(side["csv"])
     rec = read_brainflow_csv(csv_path)
     cues = side.get("cues", [])
-    n_lead = _leading_trim(rec)
+    n_lead = leading_trim(rec)
     fold = {c.casefold(): c for c in C.WORD_CLASSES}
     session_classes = [str(c) for c in side.get("classes", [])]
 
@@ -146,7 +134,7 @@ def build_session(sidecar_path, side):
             continue
         j = int(np.argmin(np.abs(markers - s)))
         m = int(markers[j])
-        if abs(m - s) > MAX_CUE_SKEW or m in claimed:
+        if abs(m - s) > C.MAX_CUE_SKEW or m in claimed:
             continue
         word = fold.get(str(cues[i].get("label", "")).casefold())
         if word is None:

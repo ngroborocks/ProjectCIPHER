@@ -25,8 +25,9 @@ from emg_pipeline import config as C
 from emg_pipeline.dataset import load_subject, folds
 from emg_pipeline.filters import emg_filter
 from emg_pipeline.epoching import cut
-from emg_pipeline.features import FEATURE_SETS, Riemann, hudgins, burst_window
+from emg_pipeline.features import FEATURE_SETS, hudgins, burst_window
 from emg_pipeline.classical import make, MODELS
+from emg_pipeline.train_classical import featurize
 from emg_pipeline.evaluate import metrics, summarize, permutation_chance
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -65,12 +66,6 @@ def train_rows(name, words):
 def present_words(name):
     _, y, _, _, _, _ = load_subject(name)
     return [w for w in C.WORD_CLASSES if (y == C.WORD_CLASS_IDX[w]).any()]
-
-
-def featurize(fname, Xtr, Xte):
-    if fname == "riemann":
-        r = Riemann().fit(Xtr); return r.transform(Xtr), r.transform(Xte)
-    f = FEATURE_SETS[fname]; return f(Xtr), f(Xte)
 
 
 # --------------------------------------------------------------- step 1 -----
