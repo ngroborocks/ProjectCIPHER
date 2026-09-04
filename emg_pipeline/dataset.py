@@ -84,11 +84,7 @@ def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
     qc_keep = np.concatenate(qc_keep); qc_reason = np.concatenate(qc_reason)
     qc_sess = np.concatenate(qc_sess); qc_order = np.concatenate(qc_order)
     assert int(qc_keep.sum()) == len(y), "qc_keep disagrees with the trials in X"
-    split = np.full(len(y), "train", dtype=object)
-    for s in np.unique(sess):
-        idx = np.flatnonzero(sess == s)
-        n_test = int(round(C.TEST_FRAC * len(idx)))
-        split[idx[-n_test:]] = "test"           # LAST block in time is sealed
+    split = seal_split(sess)
     out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out_dir / f"{name}.npz", X=X, y=y, session=sess,
                         order=order, split=split.astype(str), meta=json.dumps(meta),
@@ -96,6 +92,23 @@ def build_subject(name, out_dir=C.CACHE_DIR, min_trials=50):
                         qc_session=qc_sess, qc_order=qc_order)
     print(f"  saved {out_dir / (name + '.npz')}  X={X.shape}  test={int((split=='test').sum())}")
     return X, y, sess, order, split, meta
+
+
+def seal_split(session):
+    """Per-row 'train' / 'test' label: the LAST TEST_FRAC of every session, in time.
+
+    The one sealing rule, shared by build_subject() and the two word-cache
+    builders under scripts/, so it cannot drift between them. Rows must
+    already be in time order within each session, which is how every
+    builder appends them.
+    """
+    session = np.asarray(session)
+    split = np.full(len(session), "train", dtype=object)
+    for s in np.unique(session):
+        idx = np.flatnonzero(session == s)
+        n_test = int(round(C.TEST_FRAC * len(idx)))
+        split[idx[-n_test:]] = "test"           # LAST block in time is sealed
+    return split
 
 
 def load_subject(name, cache_dir=C.CACHE_DIR):

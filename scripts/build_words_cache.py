@@ -14,9 +14,8 @@ get their own builder.
 Everything downstream is shared: the .npz schema, key for key, is the one
 build_subject() writes, so dataset.load_subject / train_test / folds / stats
 read a word cache exactly like a digit cache, split guard included. The sealing
-rule below is build_subject()'s, transcribed unchanged:
-
-    n_test = int(round(C.TEST_FRAC * len(idx)));  split[idx[-n_test:]] = "test"
+rule is build_subject()'s own, dataset.seal_split(): the last TEST_FRAC of
+every session, in time.
 
 Cue times
 ---------
@@ -50,6 +49,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emg_pipeline import config as C
+from emg_pipeline.dataset import seal_split
 from emg_pipeline.io_brainflow import read_brainflow_csv
 from emg_pipeline.filters import emg_filter
 from emg_pipeline.epoching import cut
@@ -233,13 +233,7 @@ def build(name, out_dir=C.CACHE_DIR, min_trials=50):
     qc_sess = np.concatenate(qc_sess); qc_order = np.concatenate(qc_order)
     assert int(qc_keep.sum()) == len(y), "qc_keep disagrees with the trials in X"
 
-    # --- sealing: transcribed from dataset.build_subject(), unchanged --------
-    split = np.full(len(y), "train", dtype=object)
-    for s in np.unique(sess):
-        idx = np.flatnonzero(sess == s)
-        n_test = int(round(C.TEST_FRAC * len(idx)))
-        split[idx[-n_test:]] = "test"           # LAST block in time is sealed
-    # ------------------------------------------------------------------------
+    split = seal_split(sess)                # the one rule, dataset.seal_split()
     for s in np.unique(sess):
         idx = np.flatnonzero(sess == s)
         assert (np.diff(order[idx]) > 0).all(), f"session {s} rows are not in time order"
