@@ -23,9 +23,9 @@ from .evaluate import metrics
 
 def load_window(subject, window, dc_only=False, min_trials=50):
     root = C.DATA_ROOT / C.SUBJECTS[subject]
+    recs = discover(root)             # once: it reads every CSV under the tree
     X, y, s, o, sp = [], [], [], [], []
     for sid, lab in enumerate(C.CLASSES):
-        recs = discover(root)
         if lab not in recs: continue
         rec = recs[lab]; mk, minfo = repair(rec)
         if len(mk) < min_trials:      # same rule as dataset.build_subject()
