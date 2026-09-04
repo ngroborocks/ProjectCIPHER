@@ -1,5 +1,4 @@
-"""
-SHA256 manifest for the raw recordings -> manifest.csv (repo root)
+"""SHA256 manifest for the raw recordings -> manifest.csv (repo root)
 
     python scripts/hash_manifest.py            # regenerate the manifest
     python scripts/hash_manifest.py --verify   # check the tree against it

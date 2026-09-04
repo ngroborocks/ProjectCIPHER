@@ -1,4 +1,7 @@
-"""Module 10 — metrics, permutation chance level, confound control."""
+"""Module 10 — per-fold metrics, their summary, permutation chance level, JSON save.
+
+The confound control is Module 10b, confound.py.
+"""
 import json
 import numpy as np
 from sklearn.metrics import (accuracy_score, precision_score, recall_score,

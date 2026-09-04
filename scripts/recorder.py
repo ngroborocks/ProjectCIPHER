@@ -23,13 +23,12 @@ Marker codes (`config.MARKER_CODES`, imported, never re-typed here):
     RESUME                   -> 91.0
     IGNORE                   -> 92.0
 
-The legacy pipeline (`io_brainflow.read_brainflow_csv`) treats *any* nonzero
-marker value as a cue onset, so **codes >= 90 must never be interpreted as
-cues**. `marker_repair`/`dataset` are taught to read the sidecar and to filter
-control codes in Task 12; until then, a session recorded here would hand four
-spurious "cues" per pause/ignore to the old path. The sidecar is the source of
-truth for labels; the marker channel remains the precise sample-accurate
-anchor.
+`io_brainflow.read_brainflow_csv` splits the marker column by code: cues
+(`CUE_BASE + k`) go to `Recording.markers`, codes >= 90 go to
+`Recording.control_idx`, so a pause or ignore can never be epoched as a trial,
+and `marker_repair` segments the session at PAUSE/RESUME pairs. The sidecar is
+the source of truth for labels; the marker channel remains the precise
+sample-accurate anchor.
 
 Sidecar layout — written to `<csv stem>.cues.json` beside the CSV, rewritten in
 full after every cue so a crash loses at most the cue in flight:

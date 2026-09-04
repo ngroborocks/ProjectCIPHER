@@ -1,3 +1,11 @@
+"""Build cache/<subject>.npz for the DIGIT subjects (harshith, omar).
+
+    python scripts/build_cache.py              # every digit subject
+    python scripts/build_cache.py harshith     # one of them
+
+Thin wrapper over dataset.build_subject(). The word trees have their own
+builders and are refused here by name (see the note below).
+"""
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

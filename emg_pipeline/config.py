@@ -106,9 +106,10 @@ WORD_MIN_CUES = 10
 # Codes written to the BrainFlow marker channel by the new cued recorder.
 # A cue for class k (0-based, index into the session's own class list) is
 # CUE_BASE + k, i.e. 1..n_classes. Everything >= 90 is a CONTROL event and is
-# never a cue: the legacy pipeline treats any nonzero marker as a cue, so
-# marker_repair/dataset must filter these out (Task 12). The sidecar JSON
-# written next to each CSV is the source of truth for labels.
+# never a cue. io_brainflow.read_brainflow_csv splits the column by code, so
+# control events land in Recording.control_idx and never in Recording.markers,
+# and marker_repair segments the session at PAUSE/RESUME pairs. The sidecar
+# JSON written next to each CSV is the source of truth for labels.
 MARKER_CODES = {
     "CUE_BASE": 1.0,     # cue for class k -> CUE_BASE + k
     "PAUSE":   90.0,     # operator paused cueing (stream keeps running)

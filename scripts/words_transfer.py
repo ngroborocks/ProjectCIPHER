@@ -1,4 +1,6 @@
-"""Does pretraining the CNN-LSTM on digits help it decode words?
+"""Digit-to-word transfer study for the CNN-LSTM -> results/WORDS_TRANSFER.json
+
+Does pretraining the CNN-LSTM on digits help it decode words?
 
     python scripts/words_transfer.py --seeds 5
 
