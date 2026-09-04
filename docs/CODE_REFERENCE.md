@@ -2,7 +2,7 @@
 
 Generated 2026-09-04 by `python scripts/code_reference.py` from the source itself (module docstrings, signatures, constants, imports, argparse flags), so it cannot say something the code does not. Rerun it after any change.
 
-Covers **41** files tracked by git: 15 in `emg_pipeline/`, 16 in `scripts/`, 10 in `tests/`.
+Covers **42** files tracked by git: 15 in `emg_pipeline/`, 17 in `scripts/`, 10 in `tests/`.
 
 - [Import graph](#import-graph)
 - [File inventory](#file-inventory)
@@ -40,6 +40,7 @@ Which package modules each file imports. Within the package every module imports
 | `scripts/build_cache.py` | `config`, `dataset` |
 | `scripts/build_interleaved_cache.py` | `config`, `dataset`, `epoching`, `filters`, `io_brainflow`, `marker_repair`, `qc` |
 | `scripts/build_words_cache.py` | `config`, `dataset`, `epoching`, `filters`, `io_brainflow`, `marker_repair`, `qc` |
+| `scripts/code_reference.py` | — |
 | `scripts/hash_manifest.py` | `config` |
 | `scripts/interleaved_pilot.py` | `classical`, `config`, `dataset`, `epoching`, `evaluate`, `features`, `filters`, `marker_repair`, `qc`, `train_classical` |
 | `scripts/interleaved_report.py` | `config` |
@@ -81,35 +82,36 @@ Which package modules each file imports. Within the package every module imports
 | 10 | `emg_pipeline/classical.py` | Module 9 — classical classifiers (the set the paper's Methods describe). | 37 | none |
 | 11 | `emg_pipeline/evaluate.py` | Module 10 — per-fold metrics, their summary, permutation chance level, JSON save. | 47 | none |
 | 12 | `emg_pipeline/train_classical.py` | Module 9b — run every classical model on every feature set. | 62 | none |
-| 13 | `emg_pipeline/confound.py` | Module 10b — is the accuracy decoding, or session identity? | 72 | none |
+| 13 | `emg_pipeline/confound.py` | Module 10b — is the accuracy decoding, or session identity? | 91 | none |
 | 14 | `emg_pipeline/cnn_lstm.py` | Module 11 — CNN-LSTM for (B, 8, 375) EMG epochs. | 83 | `test_cnn_lstm.py` |
 | 15 | `emg_pipeline/train_deep.py` | Module 12 — training loop for CNNLSTM with augmentation + early stopping. | 128 | none |
 | 16 | `scripts/audit_data.py` | Walk DATA_ROOT and report every CSV: usability, markers, noise, burst. | 101 | none |
 | 17 | `scripts/build_cache.py` | Build cache/<subject>.npz for the DIGIT subjects (harshith, omar). | 25 | none |
 | 18 | `scripts/build_interleaved_cache.py` | Build cache/<subject>.npz for INTERLEAVED word recordings (all ten words | 299 | none |
 | 19 | `scripts/build_words_cache.py` | Build cache/<subject>.npz for the ONE-WORD-PER-SESSION word recordings. | 255 | none |
-| 20 | `scripts/hash_manifest.py` | SHA256 manifest for the raw recordings -> manifest.csv (repo root) | 107 | none |
-| 21 | `scripts/interleaved_pilot.py` | Confound control, per-word channels and cross-subject transfer for the | 254 | none |
-| 22 | `scripts/interleaved_report.py` | Render results/V_INTERLEAVED.md from the JSONs already on disk. | 317 | none |
-| 23 | `scripts/plot_dropped.py` | Plot every trial QC threw away, so rejections can be checked by eye. | 127 | none |
-| 24 | `scripts/recorder.py` | Cued EMG recording for the OpenBCI Cyton via BrainFlow. | 2454 | none |
-| 25 | `scripts/results_page.py` | Render results/RESULTS.html, the ten-minute reviewer brief, from results/*.json. | 571 | none |
-| 26 | `scripts/verify_interleaved_cache.py` | Assert that cache/<subject>.npz really is a confound-free interleaved cache. | 104 | none |
-| 27 | `scripts/verify_words_cache.py` | Integrity audit for the word caches: corruption, duplication, provenance. | 229 | none |
-| 28 | `scripts/words_pilot.py` | Word pilot: sweep, confound control and cross-subject transfer -> results/WORDS_PILOT.md | 315 | none |
-| 29 | `scripts/words_report.py` | Render results/WORDS_PILOT.md from results/WORDS_PILOT.json. | 396 | none |
-| 30 | `scripts/words_transfer.py` | Digit-to-word transfer study for the CNN-LSTM -> results/WORDS_TRANSFER.json | 215 | none |
-| 31 | `scripts/words_transfer_report.py` | Render results/WORDS_TRANSFER.md from results/WORDS_TRANSFER.json. | 249 | none |
-| 32 | `tests/__init__.py` | 0 tests — — | 0 | — |
-| 33 | `tests/test_cnn_lstm.py` | 10 tests — Module 11 tests — shapes, size, and fusion readiness. | 136 | — |
-| 34 | `tests/test_dataset.py` | 5 tests — Module 7 tests — the sealed split, the two fold generators, Normalizer. | 142 | — |
-| 35 | `tests/test_features.py` | 5 tests — Module 8 tests — the batched feature paths against the original loops. | 114 | — |
-| 36 | `tests/test_filters.py` | 5 tests — Module 3 tests — emg_filter() measured, not assumed. | 92 | — |
-| 37 | `tests/test_io.py` | 9 tests — Module 2 tests — read_brainflow_csv on synthetic BrainFlow-RAW files. | 164 | — |
-| 38 | `tests/test_marker_repair.py` | 16 tests — Module 4 tests — marker validation and grid reconstruction. | 335 | — |
-| 39 | `tests/test_pause_segments.py` | 17 tests — Pause-aware marker handling: no valid cue lost, no phantom cue invented. | 246 | — |
-| 40 | `tests/test_qc.py` | 5 tests — Module 6 — the reason array must explain every trial, kept or dropped. | 80 | — |
-| 41 | `tests/test_recorder.py` | 29 tests — Recorder tests — the whole cue loop, with no Cyton anywhere. | 614 | — |
+| 20 | `scripts/code_reference.py` | Generate docs/CODE_REFERENCE.md from the source tree: every .py in emg_pipeline/, | 316 | none |
+| 21 | `scripts/hash_manifest.py` | SHA256 manifest for the raw recordings -> manifest.csv (repo root) | 107 | none |
+| 22 | `scripts/interleaved_pilot.py` | Confound control, per-word channels and cross-subject transfer for the | 253 | none |
+| 23 | `scripts/interleaved_report.py` | Render results/V_INTERLEAVED.md from the JSONs already on disk. | 317 | none |
+| 24 | `scripts/plot_dropped.py` | Plot every trial QC threw away, so rejections can be checked by eye. | 127 | none |
+| 25 | `scripts/recorder.py` | Cued EMG recording for the OpenBCI Cyton via BrainFlow. | 2454 | none |
+| 26 | `scripts/results_page.py` | Render results/RESULTS.html, the ten-minute reviewer brief, from results/*.json. | 571 | none |
+| 27 | `scripts/verify_interleaved_cache.py` | Assert that cache/<subject>.npz really is a confound-free interleaved cache. | 104 | none |
+| 28 | `scripts/verify_words_cache.py` | Integrity audit for the word caches: corruption, duplication, provenance. | 229 | none |
+| 29 | `scripts/words_pilot.py` | Word pilot: sweep, confound control and cross-subject transfer -> results/WORDS_PILOT.md | 315 | none |
+| 30 | `scripts/words_report.py` | Render results/WORDS_PILOT.md from results/WORDS_PILOT.json. | 396 | none |
+| 31 | `scripts/words_transfer.py` | Digit-to-word transfer study for the CNN-LSTM -> results/WORDS_TRANSFER.json | 215 | none |
+| 32 | `scripts/words_transfer_report.py` | Render results/WORDS_TRANSFER.md from results/WORDS_TRANSFER.json. | 249 | none |
+| 33 | `tests/__init__.py` | 0 tests — — | 0 | — |
+| 34 | `tests/test_cnn_lstm.py` | 10 tests — Module 11 tests — shapes, size, and fusion readiness. | 136 | — |
+| 35 | `tests/test_dataset.py` | 5 tests — Module 7 tests — the sealed split, the two fold generators, Normalizer. | 142 | — |
+| 36 | `tests/test_features.py` | 5 tests — Module 8 tests — the batched feature paths against the original loops. | 114 | — |
+| 37 | `tests/test_filters.py` | 5 tests — Module 3 tests — emg_filter() measured, not assumed. | 92 | — |
+| 38 | `tests/test_io.py` | 9 tests — Module 2 tests — read_brainflow_csv on synthetic BrainFlow-RAW files. | 164 | — |
+| 39 | `tests/test_marker_repair.py` | 16 tests — Module 4 tests — marker validation and grid reconstruction. | 335 | — |
+| 40 | `tests/test_pause_segments.py` | 17 tests — Pause-aware marker handling: no valid cue lost, no phantom cue invented. | 246 | — |
+| 41 | `tests/test_qc.py` | 5 tests — Module 6 — the reason array must explain every trial, kept or dropped. | 80 | — |
+| 42 | `tests/test_recorder.py` | 29 tests — Recorder tests — the whole cue loop, with no Cyton anywhere. | 614 | — |
 
 *Direct tests* = test files that import the module; the rest are exercised only through their callers. Package modules with no direct test: `epoching.py`, `classical.py`, `evaluate.py`, `train_classical.py`, `confound.py`, `train_deep.py`. Total `test_*` functions: 101.
 
@@ -126,8 +128,8 @@ Which package modules each file imports. Within the package every module imports
 | `results/classical_summary.md` | no tracked source names it |
 | `results/cnn_lstm_harshith_TEST.json` | `train_deep`, `results_page` |
 | `results/cnn_lstm_omar_TEST.json` | `train_deep`, `results_page` |
-| `results/confound_harshith.json` | no tracked source names it |
-| `results/confound_omar.json` | no tracked source names it |
+| `results/confound_harshith.json` | `confound`, `results_page` |
+| `results/confound_omar.json` | `confound`, `results_page` |
 | `results/deep_summary.md` | no tracked source names it |
 | `results/FINAL.md` | `results_page` |
 | `results/RESULTS.html` | `results_page` |
@@ -958,7 +960,56 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 20. `scripts/hash_manifest.py`
+### 20. `scripts/code_reference.py`
+
+Generate docs/CODE_REFERENCE.md from the source tree: every .py in emg_pipeline/,
+scripts/ and tests/, their docstrings, signatures, constants, imports and CLIs.
+
+    python scripts/code_reference.py            # rewrites docs/CODE_REFERENCE.md
+
+Everything in the document is read from the files with `ast`; nothing is typed
+by hand, so it cannot drift from the code. Rerun it after any change to a
+signature, docstring or constant. It never imports the modules it documents.
+
+**Module constants:** `ROOT = Path(__file__).resolve().parents[1]`, `OUT = ROOT / 'docs' / 'CODE_REFERENCE.md'`, `PKG = 'emg_pipeline'`, `PIPELINE_ORDER = ['__init__', 'config', 'io_brainflow', 'filters', 'marker...`
+
+#### `tracked(pattern)`
+
+#### `ordered(paths)`
+
+#### `parse(path)`
+
+#### `first_line(doc)`
+
+#### `signature(fn)`
+
+#### `const_value(node, limit=60)`
+
+#### `module_imports(tree)`
+
+Package modules this file imports (emg_pipeline.X or .X).
+
+#### `argparse_flags(tree)`
+
+#### `usage_lines(doc)`
+
+Indented `python ...` lines in a module docstring are its usage examples.
+
+#### `has_main(tree)`
+
+#### `doc_block(doc, indent='')`
+
+A docstring as Markdown paragraphs, verbatim, code-indented lines kept.
+
+#### `render_module(path, tree, number)`
+
+#### `main()`
+
+Runs as a script (`__main__` block present).
+
+---
+
+### 21. `scripts/hash_manifest.py`
 
 SHA256 manifest for the raw recordings -> manifest.csv (repo root)
 
@@ -1002,7 +1053,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 21. `scripts/interleaved_pilot.py`
+### 22. `scripts/interleaved_pilot.py`
 
 Confound control, per-word channels and cross-subject transfer for the
 INTERLEAVED word subject -> results/V_INTERLEAVED.json
@@ -1076,7 +1127,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 22. `scripts/interleaved_report.py`
+### 23. `scripts/interleaved_report.py`
 
 Render results/V_INTERLEAVED.md from the JSONs already on disk.
 
@@ -1132,7 +1183,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 23. `scripts/plot_dropped.py`
+### 24. `scripts/plot_dropped.py`
 
 Plot every trial QC threw away, so rejections can be checked by eye.
 
@@ -1170,7 +1221,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 24. `scripts/recorder.py`
+### 25. `scripts/recorder.py`
 
 Cued EMG recording for the OpenBCI Cyton via BrainFlow.
 
@@ -1669,7 +1720,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 25. `scripts/results_page.py`
+### 26. `scripts/results_page.py`
 
 Render results/RESULTS.html, the ten-minute reviewer brief, from results/*.json.
 
@@ -1716,7 +1767,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 26. `scripts/verify_interleaved_cache.py`
+### 27. `scripts/verify_interleaved_cache.py`
 
 Assert that cache/<subject>.npz really is a confound-free interleaved cache.
 
@@ -1736,7 +1787,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 27. `scripts/verify_words_cache.py`
+### 28. `scripts/verify_words_cache.py`
 
 Integrity audit for the word caches: corruption, duplication, provenance.
 
@@ -1776,7 +1827,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 28. `scripts/words_pilot.py`
+### 29. `scripts/words_pilot.py`
 
 Word pilot: sweep, confound control and cross-subject transfer -> results/WORDS_PILOT.md
 
@@ -1816,9 +1867,9 @@ Blocked-CV feature x model sweep on the TRAIN portion of `words`.
 confound.load_window() for a word subject.
 
 Transcribed from emg_pipeline/confound.py: same windows, same hudgins/LDA,
-same head-truncation seal. Only the session discovery and the cue times
-differ -- one word per session, cue times from the sidecar (see
-build_words_cache) instead of C.CLASSES + repair().
+same seal (dataset.seal_split, then keep the head). Only the session
+discovery and the cue times differ -- one word per session, cue times via
+build_words_cache.session_markers instead of C.CLASSES + repair().
 
 #### `confound(name, words)`
 
@@ -1846,7 +1897,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 29. `scripts/words_report.py`
+### 30. `scripts/words_report.py`
 
 Render results/WORDS_PILOT.md from results/WORDS_PILOT.json.
 
@@ -1871,7 +1922,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 30. `scripts/words_transfer.py`
+### 31. `scripts/words_transfer.py`
 
 Digit-to-word transfer study for the CNN-LSTM -> results/WORDS_TRANSFER.json
 
@@ -1933,7 +1984,7 @@ Runs as a script (`__main__` block present).
 
 ---
 
-### 31. `scripts/words_transfer_report.py`
+### 32. `scripts/words_transfer_report.py`
 
 Render results/WORDS_TRANSFER.md from results/WORDS_TRANSFER.json.
 
@@ -2043,13 +2094,13 @@ Values as written in `emg_pipeline/config.py`; *read by* lists every other file 
 | `CUE_SEGMENT_MIN` | `3` | marker_repair |
 | `DATA_ROOT` | `Path(os.environ.get('CIPHER_DATA', Path.home(...` | dataset, confound, audit_data, build_interleaved_cache, build_words_cache, hash_manifest, interleaved_pilot, plot_dropped, verify_words_cache, words_pilot, test_marker_repair, test_pause_segments |
 | `CACHE_DIR` | `Path(os.environ.get('CIPHER_CACHE', Path(__fi...` | dataset, train_deep, build_interleaved_cache, build_words_cache, plot_dropped, verify_words_cache, test_dataset, test_features |
-| `RESULTS_DIR` | `Path(os.environ.get('CIPHER_RESULTS', Path(__...` | filters, train_classical, train_deep, interleaved_pilot, interleaved_report, plot_dropped, results_page, words_pilot, words_report, words_transfer, words_transfer_report |
+| `RESULTS_DIR` | `Path(os.environ.get('CIPHER_RESULTS', Path(__...` | filters, train_classical, confound, train_deep, interleaved_pilot, interleaved_report, plot_dropped, results_page, words_pilot, words_report, words_transfer, words_transfer_report |
 | `SUBJECTS` | `{'harshith': 'Harshith_Recording', 'omar': 'O...` | dataset, confound, audit_data, build_cache, build_interleaved_cache, build_words_cache, hash_manifest, interleaved_pilot, plot_dropped, verify_words_cache, words_pilot, test_dataset, test_marker_repair, test_pause_segments |
 | `WORD_SUBJECTS` | `('harshith_words', 'b_words')` | build_cache, build_words_cache, interleaved_pilot, results_page, verify_words_cache, words_pilot, words_report, words_transfer, test_pause_segments |
 | `INTERLEAVED_SUBJECTS` | `('v_words',)` | build_cache, build_interleaved_cache, build_words_cache, verify_interleaved_cache |
 | `WORD_LABEL_SUBJECTS` | `WORD_SUBJECTS + INTERLEAVED_SUBJECTS` | train_classical, train_deep, build_cache |
 | `WORD_SUBJECT_TITLES` | `{'harshith_words': 'Harshith', 'b_words': 'B'}` | interleaved_report, results_page, words_report, words_transfer_report |
-| `TEST_FRAC` | `0.2` | dataset, confound, interleaved_pilot, results_page, verify_interleaved_cache, verify_words_cache, words_pilot, words_report, test_dataset |
+| `TEST_FRAC` | `0.2` | dataset, results_page, verify_interleaved_cache, verify_words_cache, words_report, test_dataset |
 | `SEED` | `0` | dataset, classical, evaluate, test_features, test_filters |
 
 Every constant is referenced outside `config.py`.
@@ -2064,13 +2115,14 @@ Environment: `CIPHER_DATA` (anything that reads recordings), `CIPHER_CACHE`, `CI
 |---|---|---|
 | `python -m emg_pipeline.dataset` | — | — |
 | `python -m emg_pipeline.train_classical` | — | `--subject`, `--mode {blocked,session,stratified}`, `--features ...`, `--models ...`, `--perm`, `--final-test`, `--model`, `--feature` |
-| `python -m emg_pipeline.confound` | — | — |
+| `python -m emg_pipeline.confound` | — | `subject`, `--json` |
 | `python -m emg_pipeline.cnn_lstm` | — | — |
 | `python -m emg_pipeline.train_deep` | `python -m emg_pipeline.train_deep --subject harshith --mode blocked` | `--subject`, `--mode {blocked,session}`, `--seeds`, `--epochs`, `--final-test`, `--no-augment`, `--pool {POOLS}`, `--tag` |
 | `python scripts/audit_data.py` | — | `--force`, `--subject {sorted(C.SUBJECTS)}` |
 | `python scripts/build_cache.py` | `python scripts/build_cache.py              # every digit subject`<br>`python scripts/build_cache.py harshith     # one of them` | — |
 | `python scripts/build_interleaved_cache.py` | `python scripts/build_interleaved_cache.py v_words` | `subjects ...` |
 | `python scripts/build_words_cache.py` | `python scripts/build_words_cache.py harshith_words b_words` | `subjects ...` |
+| `python scripts/code_reference.py` | `python scripts/code_reference.py            # rewrites docs/CODE_REFERENCE.md` | — |
 | `python scripts/hash_manifest.py` | `python scripts/hash_manifest.py            # regenerate the manifest`<br>`python scripts/hash_manifest.py --verify   # check the tree against it` | `--verify`, `--out` |
 | `python scripts/interleaved_pilot.py` | `python scripts/interleaved_pilot.py --perm 200` | `--subject`, `--out` |
 | `python scripts/interleaved_report.py` | `python scripts/interleaved_report.py      # writes the .md and prints it` | — |

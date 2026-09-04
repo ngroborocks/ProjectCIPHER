@@ -63,11 +63,29 @@ def cv(F, y, s, o, sp):
 
 
 if __name__ == "__main__":
-    import sys
-    sub = sys.argv[1] if len(sys.argv) > 1 else "harshith"
+    import argparse
+    import json
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("subject", nargs="?", default="harshith")
+    ap.add_argument("--json", action="store_true",
+                    help="also write results/confound_<subject>.json, which "
+                         "scripts/results_page.py reads")
+    a = ap.parse_args()
+    sub = a.subject
     print(f"{sub}: blocked CV, hudgins+LDA")
-    for name, win, dc in (("BURST [0.2,1.2] (real model)", C.BURST, False),
-                          ("REST  [3.0,4.0] (should be ~chance)", C.REST, False),
-                          ("DC-only mean/std (pure session fingerprint)", C.BURST, True)):
+    out = {}
+    for key, name, win, dc in (("burst", "BURST [0.2,1.2] (real model)", C.BURST, False),
+                               ("rest", "REST  [3.0,4.0] (should be ~chance)", C.REST, False),
+                               ("dc", "DC-only mean/std (pure session fingerprint)", C.BURST, True)):
         F, y, s, o, sp = load_window(sub, win, dc)
-        print(f"  {name:46} {cv(F, y, s, o, sp)*100:5.1f}%")
+        acc = cv(F, y, s, o, sp)
+        out[key] = {"acc": float(acc), "n": int(len(y))}
+        print(f"  {name:46} {acc*100:5.1f}%")
+    if a.json:
+        out["burst_minus_rest"] = out["burst"]["acc"] - out["rest"]["acc"]
+        out["chance"] = 1.0 / len(np.unique(y))
+        out["model"] = "hudgins/lda, blocked 5-fold CV, train portion"
+        p = C.RESULTS_DIR / f"confound_{sub}.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(out, indent=1))
+        print(f"  -> {p}")

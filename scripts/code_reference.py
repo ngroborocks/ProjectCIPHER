@@ -237,10 +237,12 @@ def main():
           "every module whose source mentions the file, as writer or as reader.", "",
           "| file | named in |", "|---|---|"]
     for r in res:
-        js = r.suffix == ".json"
-        writers = [p.stem for p in trees if r.name in all_src[p] or
-                   (js and r.name.startswith("classical_") and "classical_{" in all_src[p]) or
-                   (js and r.name.startswith("cnn_lstm_") and "cnn_lstm_{" in all_src[p])]
+        # A JSON named `prefix_<subject>...` is written through an f-string
+        # `prefix_{...}`; match any underscore-prefix of the name followed by `{`.
+        stems = ([r.name[:i + 1] + "{" for i, ch in enumerate(r.name) if ch == "_"]
+                 if r.suffix == ".json" else [])
+        writers = [p.stem for p in trees
+                   if r.name in all_src[p] or any(s in all_src[p] for s in stems)]
         L.append(f"| `{r.as_posix()}` | "
                  f"{', '.join(f'`{w}`' for w in writers) if writers else 'no tracked source names it'} |")
     L += ["", "---", ""]
