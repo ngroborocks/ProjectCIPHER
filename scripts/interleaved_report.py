@@ -273,6 +273,12 @@ def per_session_section(R):
 
 
 def main():
+    # The file is the product; the echo to stdout is a convenience. A console
+    # that cannot encode a character (cp1252 on Windows, stdout piped) must not
+    # turn a successful write into exit 1, so unencodable characters print as
+    # '?' instead of raising after the .md is already on disk.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     R = load("V_INTERLEAVED.json")
     if R is None:
         sys.exit("results/V_INTERLEAVED.json is required; run scripts/interleaved_pilot.py")

@@ -31,6 +31,12 @@ def bar(v, lo, hi, width=28):
 
 
 def main():
+    # The file is the product; the echo to stdout is a convenience. A console
+    # that cannot encode a character (cp1252 on Windows, stdout piped) must not
+    # turn a successful write into exit 1, so unencodable characters print as
+    # '?' instead of raising after the .md is already on disk.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     jp = C.RESULTS_DIR / "WORDS_TRANSFER.json"
     R = json.loads(jp.read_text())
     cfg = R["config"]
