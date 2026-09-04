@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CIPHER Results Brief</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,500;112,700&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --paper:#F3F5F7; --surface:#FFFFFF; --ink:#18222D; --ink-2:#4B5966; --rule:#CBD3DB;
+  --accent:#245B8C; --accent-ink:#1C4A73; --bad:#9C3A2C; --bad-bg:#F6E7E3; --good:#2E6B4E; --good-bg:#E4F0E9;
+  --warn-bg:#FBF3EC; --code-bg:#E8EDF1; --shade:#245B8C;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#10161C; --surface:#161E26; --ink:#E6ECF1; --ink-2:#A3B0BC; --rule:#2F3B47;
+    --accent:#7FB2E0; --accent-ink:#9CC5EA; --bad:#E08B7B; --bad-bg:#3A2420; --good:#8CCBA8; --good-bg:#1E332A;
+    --warn-bg:#241C16; --code-bg:#1F2934; --shade:#7FB2E0;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#10161C; --surface:#161E26; --ink:#E6ECF1; --ink-2:#A3B0BC; --rule:#2F3B47;
+  --accent:#7FB2E0; --accent-ink:#9CC5EA; --bad:#E08B7B; --bad-bg:#3A2420; --good:#8CCBA8; --good-bg:#1E332A;
+  --warn-bg:#241C16; --code-bg:#1F2934; --shade:#7FB2E0;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:"Source Sans 3","Segoe UI",system-ui,sans-serif;font-size:17px;line-height:1.55}
+.page{max-width:980px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:44px}
+p,li{max-width:70ch}
+h1,h2,h3{font-family:Archivo,"Segoe UI",system-ui,sans-serif;font-stretch:112%;letter-spacing:-.01em;text-wrap:balance;margin:0}
+h1{font-size:clamp(28px,4vw,40px);font-weight:700;line-height:1.12;max-width:22ch}
+h2{font-size:24px;font-weight:700;line-height:1.2;display:flex;align-items:baseline;gap:14px;margin-bottom:10px}
+h3{font-size:19px;font-weight:600;margin-top:22px;margin-bottom:6px}
+.num{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:14px;font-weight:500;color:var(--accent);letter-spacing:.08em}
+.eyebrow,.label{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-2);margin:0 0 12px}
+.masthead{display:flex;flex-direction:column;gap:18px;padding-bottom:28px;border-bottom:2px solid var(--ink)}
+.lede{font-size:19px;color:var(--ink-2);margin:0}
+.spec{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 22px;margin:8px 0 0;padding:16px 0 0;border-top:1px solid var(--rule)}
+.spec div{display:flex;flex-direction:column;gap:2px}
+.spec dt{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-2)}
+.spec dd{margin:0;font-size:15px;font-variant-numeric:tabular-nums}
+section{display:flex;flex-direction:column;gap:12px}
+section.warn{background:var(--warn-bg);border-left:4px solid var(--bad);padding:22px 26px;margin:0 -8px;border-radius:2px}
+section.warn h2 .num{color:var(--bad)}
+.callout{background:var(--surface);border:1px solid var(--rule);padding:16px 20px;display:flex;flex-direction:column;gap:10px;margin:4px 0}
+.callout p{margin:0}
+p{margin:0}
+.note{font-size:15px;color:var(--ink-2)}
+code{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.86em;background:var(--code-bg);padding:1px 5px;border-radius:3px}
+.tablewrap{overflow-x:auto;margin:6px 0}
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--surface)}
+caption{caption-side:top;text-align:left;font-size:13px;color:var(--ink-2);padding:0 0 8px;font-family:"IBM Plex Mono",ui-monospace,monospace;letter-spacing:.02em}
+th,td{padding:8px 12px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+thead th{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2);font-weight:500;border-bottom:2px solid var(--ink)}
+td.n{font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums;font-size:14px;white-space:nowrap}
+td.bad{color:var(--bad);background:var(--bad-bg)}
+td.good{color:var(--good);background:var(--good-bg)}
+table.muted td{color:var(--ink-2)}
+.m{display:block;font-size:11px;color:var(--ink-2)}
+.sessions{margin-top:10px}
+.bars{list-style:none;margin:0;padding:0;display:grid;gap:5px;max-width:560px}
+.bars li{display:grid;grid-template-columns:96px 1fr 62px;align-items:center;gap:10px;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:13px}
+.bars .bar{display:block;height:12px;background:var(--rule);position:relative}
+.bars .bar::after{content:"";position:absolute;inset:0;width:var(--w);background:var(--accent)}
+.bars .v{text-align:right;font-variant-numeric:tabular-nums}
+table.cm{width:auto;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:13px}
+table.cm th{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12px}
+table.cm tbody th{text-align:left;font-weight:500;border-right:2px solid var(--ink)}
+table.cm td.c{text-align:right;width:56px;font-variant-numeric:tabular-nums;color:var(--ink);
+  background:color-mix(in srgb,var(--shade) calc(var(--f) * 80%),var(--surface))}
+table.cm td.c.diag{font-weight:600}
+table.cm td.n{border-left:2px solid var(--ink)}
+@supports not (background:color-mix(in srgb,red,blue)){table.cm td.c{background:var(--surface)}}
+.limits{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+footer{border-top:1px solid var(--rule);padding-top:18px;font-size:13px;color:var(--ink-2);line-height:1.6}
+footer p{max-width:none}
+strong{font-weight:600}
+@media (prefers-reduced-motion: no-preference){.bars .bar::after{transition:width .4s ease}}
+</style>
+</head>
+<body>
+<main class="page">
+<header class="masthead">
+<p class="eyebrow">ProjectCIPHER · reviewer brief · 2026-09-04</p>
+<h1>Silent-speech decoding from facial EMG: what the numbers mean</h1>
+<p class="lede">Ten minutes, seven sections, in the order a sceptic should read them. The confound comes before any accuracy, because it decides which accuracies may be quoted at all.</p>
+<dl class="spec"><div><dt>Amplifier</dt><dd>OpenBCI Cyton, BrainFlow CSV</dd></div><div><dt>Channels</dt><dd>8 bipolar facial sEMG</dd></div><div><dt>Sample rate</dt><dd>250 Hz</dd></div><div><dt>Passband</dt><dd>20–110 Hz, notches at 60, 120 Hz</dd></div><div><dt>Trial</dt><dd>0.0–1.5 s after the cue (375 samples)</dd></div><div><dt>Sealed test</dt><dd>last 20% of every session, in time</dd></div></dl>
+</header>
+<section id="problem"><h2><span class="num">1</span>The problem and the hardware</h2>
+<p>When a person mouths a word without voicing it, the muscles of the face and jaw still contract in the pattern of that word. 8 surface electrode pairs on the face record those contractions as 8 voltage traces at 250 samples per second. The task is to read back <em>which</em> digit (0–9) or which of 10 words was articulated, from the 1.5 s of signal that follows each on-screen cue.</p>
+<p>The pipeline is deliberately plain: DC removal, mains notches and a 20–110 Hz band-pass on the continuous recording; epoching at the cue markers; per-trial quality control; then either hand-crafted features (time-domain, autoregressive, band power, Riemannian covariance) into classical classifiers, or the raw epoch into a small CNN-LSTM. Every model is evaluated by cross-validation on the first 80% of each session; the last 20% is sealed at build time and a structural guard raises if a sealed trial ever reaches a fold.</p>
+</section>
+<section id="datasets"><h2><span class="num">2</span>Four datasets</h2>
+<div class="tablewrap"><table class=""><thead><tr><th>dataset</th><th>subject</th><th>protocol</th><th>sessions</th><th>trials (train + sealed)</th><th>labels from</th></tr></thead><tbody><tr><td>Harshith, digits</td><td>Harshith</td><td>10 digits, <strong>one digit per session</strong></td><td class="n">10</td><td class="n">794 + 200 = 994</td><td>folder name; four sessions had no markers and their cue grid was reconstructed from the EMG envelope</td></tr>
+<tr><td>Omar, digits</td><td>Omar</td><td>7 usable digits, one per session</td><td class="n">7</td><td class="n">550 + 140 = 690</td><td>folder name</td></tr>
+<tr><td>Harshith, words</td><td>Harshith</td><td>10 words, <strong>one word per session</strong>, 750 cues over 10 sessions</td><td class="n">10</td><td class="n">577 + 146 = 723</td><td>sidecar <code>.cues.json</code> per session; folder names never read</td></tr>
+<tr><td>B, words</td><td>B</td><td>10 words, <strong>one word per session</strong>, 1000 cues over 10 sessions</td><td class="n">10</td><td class="n">750 + 187 = 937</td><td>sidecar <code>.cues.json</code> per session; folder names never read</td></tr>
+<tr><td>V, interleaved words</td><td>V</td><td>10 words <strong>shuffled inside every session</strong>, jittered cue interval</td><td class="n">10</td><td class="n">781 + 195 = 976</td><td>sidecar label per cue, cross-checked against the marker code the hardware wrote</td></tr></tbody></table></div>
+<p class="note">Trial counts are what survived quality control. Every dataset shares one cache format and one sealing rule, so the same training commands run on all of them.</p>
+</section>
+<section id="confound" class="warn"><h2><span class="num">3</span>Read this first: the session confound</h2>
+<p>In the digit recordings and in the first word recordings, <strong>every class was its own recording session</strong>. Electrodes were re-seated between sessions, so each session carries its own DC offset and gain on every channel. A classifier that learns to recognise the <em>session</em> therefore scores perfectly on the <em>class</em> without decoding a single articulation.</p>
+<p>The control that measures this runs the same classifier (Hudgins features, LDA, the same blocked folds) on three inputs: the <strong>burst</strong> window the real model uses (0.2–1.2 s after the cue); a <strong>rest</strong> window 3.0–4.0 s after the cue, where nothing is being said and the honest answer is chance; and <strong>DC-only</strong>, the per-channel mean and standard deviation of the raw, unfiltered signal, which contains no muscle waveform at all.</p>
+<div class="tablewrap"><table class=""><caption>Confound control, Hudgins + LDA, blocked 5-fold CV on the train portion</caption><thead><tr><th>subject</th><th>design</th><th>chance</th><th>burst window</th><th>rest window (no speech)</th><th>DC-only (no waveform)</th><th>burst − rest</th></tr></thead><tbody><tr><td>Harshith</td><td>digits, one per session</td><td class="n">10.0 %</td><td class="n">60.5 %</td><td class="n">37.2 %</td><td class="n bad"><strong>100.0 %</strong></td><td class="n">+23.3 pts</td></tr>
+<tr><td>Omar</td><td>digits, one per session</td><td class="n">14.3 %</td><td class="n">82.6 %</td><td class="n">49.1 %</td><td class="n bad"><strong>100.0 %</strong></td><td class="n">+33.5 pts</td></tr>
+<tr><td>Harshith</td><td>words, one per session</td><td class="n">10.0 %</td><td class="n">58.4 %</td><td class="n">21.6 %</td><td class="n bad"><strong>98.0 %</strong></td><td class="n">+36.8 pts</td></tr>
+<tr><td>B</td><td>words, one per session</td><td class="n">10.0 %</td><td class="n">67.4 %</td><td class="n">31.0 %</td><td class="n bad"><strong>98.3 %</strong></td><td class="n">+36.5 pts</td></tr></tbody></table></div>
+<div class="callout">
+<p><strong>Per-channel DC offset alone identifies the digit 100.0 % and 100.0 % of the time, and the word 98.0 % and 98.3 % of the time.</strong> A rest window a full second after the articulation has finished still scores 37.2 %–31.0 % against a 10 %–10 % chance rate.</p>
+<p>Consequently <strong>no within-subject accuracy from these four datasets can be quoted as silent-speech decoding performance</strong>. That includes the sealed digit test below, which was run once and honestly: the sealed block is the tail of the <em>same</em> sessions, so it inherits the same electrode offsets as the training block. A held-out split controls for over-fitting; it cannot control for a confound present in both halves.</p>
+</div>
+<div class="tablewrap"><table class="muted"><caption>Digit results, recorded for completeness and NOT quotable as decoding accuracy</caption><thead><tr><th>subject</th><th>model</th><th>CV, train portion</th><th>sealed test, once</th><th>chance</th></tr></thead><tbody><tr><td>Harshith</td><td>Riemannian tangent space + LDA(9) → SVM</td><td class="n">74.4 ± 3.5 %</td><td class="n">72.5 %</td><td class="n">10.0 %</td></tr>
+<tr><td></td><td>CNN-LSTM</td><td class="n">75.5 ± 4.7 %</td><td class="n">80.0 %</td><td class="n">10.0 %</td></tr>
+<tr><td>Omar</td><td>Riemannian tangent space + LDA(9) → SVM</td><td class="n">90.0 ± 4.9 %</td><td class="n">87.9 %</td><td class="n">14.3 %</td></tr>
+<tr><td></td><td>CNN-LSTM</td><td class="n">89.4 ± 6.1 %</td><td class="n">91.4 %</td><td class="n">14.3 %</td></tr></tbody></table></div>
+<p>The word pilot's within-subject sweep tells the same story: best cells of 67.6 ± 3.0 % (Harshith) and 73.1 ± 3.7 % (B), both upper bounds inflated by session identity. The fix is a recording design, not a model: interleave every class inside every session. That is dataset V.</p>
+</section>
+<section id="interleaved"><h2><span class="num">4</span>Subject V: all ten words interleaved in every session</h2>
+<p>10 sessions, each holding all 10 words in shuffled order with a jittered cue interval. Session identity now says nothing about the word, and a verifier asserts that independence at build time. Two cross-validation protocols are reported: <strong>blocked</strong> (temporal folds inside each session, the digit protocol) and <strong>session</strong> (hold out a whole recording the model has never seen, the honest one).</p>
+<div class="tablewrap"><table class=""><caption>The same three probes on V (n = 782 epochs for burst and DC, 685 for rest) beside the one-word-per-session pilot</caption><thead><tr><th>probe</th><th>what it sees</th><th>V · blocked</th><th>V · session</th><th>pilot Harshith</th><th>pilot B</th></tr></thead><tbody><tr><td><strong>burst window</strong></td><td>the signal the real model sees</td><td class="n">55.6 %</td><td class="n">57.0 %</td><td class="n">58.4 %</td><td class="n">67.4 %</td></tr>
+<tr><td><strong>rest window</strong></td><td>no speech in it; should be chance</td><td class="n good">10.6 %</td><td class="n good">11.4 %</td><td class="n bad">21.6 %</td><td class="n bad">31.0 %</td></tr>
+<tr><td><strong>DC-only</strong></td><td>mean + sd per channel, no waveform</td><td class="n good">30.2 %</td><td class="n good">27.0 %</td><td class="n bad">98.0 %</td><td class="n bad">98.3 %</td></tr>
+<tr><td><strong>burst − rest</strong></td><td>the margin speech has to explain</td><td class="n">+45.0 pts</td><td class="n">+45.6 pts</td><td class="n">+36.8 pts</td><td class="n">+36.5 pts</td></tr>
+<tr><td>chance</td><td></td><td class="n">10.0 %</td><td class="n">10.0 %</td><td class="n">10.0 %</td><td class="n">10.0 %</td></tr></tbody></table></div>
+<p>DC-only collapses from 98.0 % / 98.3 % to 30.2 % / 27.0 %, and the rest window falls to 10.6 % / 11.4 %, i.e. chance. What remains in the DC probe is loudness, not offset:</p>
+<div class="tablewrap"><table class=""><thead><tr><th>DC feature</th><th>V · blocked</th><th>V · session</th><th>pilot Harshith</th></tr></thead><tbody><tr><td>mean + sd, as reported</td><td class="n">30.2 %</td><td class="n">27.0 %</td><td class="n">98.0 %</td></tr>
+<tr><td>mean only: pure electrode offset</td><td class="n">7.6 %</td><td class="n">10.6 %</td><td class="n">98.5 %</td></tr>
+<tr><td>sd only: raw burst amplitude</td><td class="n">32.9 %</td><td class="n">29.3 %</td><td class="n">67.2 %</td></tr></tbody></table></div>
+<p>Mean-only, the electrode baseline, scores 98.5 % in the pilot and 7.6 % / 10.6 % here, which is chance. The sd-only remainder is how loud the burst was: a crude but genuine property of the utterance.</p>
+<h3>Accuracy under the honest protocol</h3>
+<div class="tablewrap"><table class=""><caption>10 words, chance 10.0 %, train portion only; ensemble excluded from best-cell picks because it is not reproducible run to run</caption><thead><tr><th>model</th><th>blocked</th><th>session (unseen recording held out)</th><th>session − blocked</th></tr></thead><tbody><tr><td>best classical, blocked pick (<code>riemann/lda</code>)</td><td class="n">70.5 ± 2.8 %</td><td class="n">68.2 ± 3.5 %</td><td class="n">-2.2 pts</td></tr>
+<tr><td>best classical, session pick (<code>riemann/lda9+svm</code>)</td><td class="n">68.9 ± 2.4 %</td><td class="n">69.0 ± 3.7 %</td><td class="n">+0.1 pts</td></tr>
+<tr><td><strong>CNN-LSTM</strong> (3 seeds × folds)</td><td class="n"><strong>88.2 ± 2.9 %</strong></td><td class="n"><strong>87.6 ± 3.3 %</strong></td><td class="n">-0.6 pts</td></tr>
+<tr><td>permutation chance (labels shuffled, Hudgins + LDA)</td><td class="n">11.8 % at p95</td><td class="n">11.9 % at p95</td><td></td></tr></tbody></table></div>
+<p><strong>Holding out an entire unseen session costs the CNN-LSTM 0.6 points</strong> (88.2 ± 2.9 % → 87.6 ± 3.3 %), inside the seed spread either way. A model that had been riding session identity would collapse when the session became the held-out unit. This one does not.</p>
+<div class="sessions"><p class="label">Leave-one-session-out, best classical model, one bar per held-out recording</p><ol class="bars">
+<li><span class="k">session 0</span><span class="bar" style="--w:78.2%"></span><span class="v">78.2 %</span></li>
+<li><span class="k">session 1</span><span class="bar" style="--w:69.2%"></span><span class="v">69.2 %</span></li>
+<li><span class="k">session 2</span><span class="bar" style="--w:73.1%"></span><span class="v">73.1 %</span></li>
+<li><span class="k">session 3</span><span class="bar" style="--w:79.5%"></span><span class="v">79.5 %</span></li>
+<li><span class="k">session 4</span><span class="bar" style="--w:75.6%"></span><span class="v">75.6 %</span></li>
+<li><span class="k">session 5</span><span class="bar" style="--w:67.9%"></span><span class="v">67.9 %</span></li>
+<li><span class="k">session 6</span><span class="bar" style="--w:62.8%"></span><span class="v">62.8 %</span></li>
+<li><span class="k">session 7</span><span class="bar" style="--w:73.4%"></span><span class="v">73.4 %</span></li>
+<li><span class="k">session 8</span><span class="bar" style="--w:52.6%"></span><span class="v">52.6 %</span></li>
+<li><span class="k">session 9</span><span class="bar" style="--w:60.3%"></span><span class="v">60.3 %</span></li>
+</ol><p class="note">Spread 52.6 %–79.5 %, mean 69.3 % over 10 recordings. No single session carries the result.</p></div>
+</section>
+<section id="cross"><h2><span class="num">5</span>Cross-subject transfer</h2>
+<p>Train on one subject's train portion, evaluate on every trial of another. Session identity cannot help here, so this is the one comparison the pilot's design did not invalidate. <em>Recentred</em> standardises each subject's features on its own mean and sd, label-free, before the model. <em>p</em> is a one-sided binomial test against chance.</p>
+<div class="tablewrap"><table class=""><caption>10 words, chance 10.0 %; best of five feature/model pairs per direction</caption><thead><tr><th>direction</th><th>n train → n test</th><th>raw features, best cell</th><th>p</th><th>recentred, best cell</th><th>p</th></tr></thead><tbody><tr><td>B → Harshith</td><td class="n">750 → 723</td><td class="n">12.7 % <span class='m'>riemann/lda</span></td><td class="n">p = 0.01</td><td class="n">21.9 % <span class='m'>riemann/lda</span></td><td class="n">p < 0.001</td></tr>
+<tr><td>Harshith → B</td><td class="n">577 → 937</td><td class="n">21.8 % <span class='m'>hudgins+ar/lda</span></td><td class="n">p < 0.001</td><td class="n">25.1 % <span class='m'>hudgins/svm_rbf</span></td><td class="n">p < 0.001</td></tr>
+<tr><td>V → Harshith</td><td class="n">781 → 723</td><td class="n">20.2 % <span class='m'>riemann/lda</span></td><td class="n">p < 0.001</td><td class="n">23.0 % <span class='m'>riemann/lda</span></td><td class="n">p < 0.001</td></tr>
+<tr><td>Harshith → V</td><td class="n">577 → 976</td><td class="n">25.1 % <span class='m'>riemann/lda</span></td><td class="n">p < 0.001</td><td class="n">21.2 % <span class='m'>riemann/lda</span></td><td class="n">p < 0.001</td></tr>
+<tr><td>V → B</td><td class="n">781 → 937</td><td class="n">17.8 % <span class='m'>riemann/lda</span></td><td class="n">p < 0.001</td><td class="n">20.9 % <span class='m'>hudgins+ar/lda</span></td><td class="n">p < 0.001</td></tr>
+<tr><td>B → V</td><td class="n">750 → 976</td><td class="n">14.3 % <span class='m'>hudgins/lda</span></td><td class="n">p < 0.001</td><td class="n">24.7 % <span class='m'>hudgins+ar/lda</span></td><td class="n">p < 0.001</td></tr></tbody></table></div>
+<p>Every direction lands between 12.7 % and 28.7 % on ten words: above chance, far below within-subject, and only reliably so once features are recentred. Ten words of silent speech do not survive a change of face. The decoder is subject-specific, and nothing on this page claims otherwise.</p>
+</section>
+<section id="cm"><h2><span class="num">6</span>Where V's decoder is wrong</h2>
+<p>Confusion matrix of the CNN-LSTM in session mode, summed over 3 seeds × 10 held-out sessions (2343 predictions). Rows are the true word; shading is the share of that row.</p>
+<div class="tablewrap"><table class="cm"><thead><tr><th>true \ predicted</th><th>Eat</th><th>Food</th><th>Help</th><th>Left</th><th>No</th><th>Pain</th><th>Stop</th><th>Time</th><th>Wash</th><th>Yes</th><th>recall</th></tr></thead><tbody>
+<tr><th>Eat</th><td class="c diag" style="--f:0.811" title="Eat → Eat: 197 (81%)">197</td><td class="c" style="--f:0.000" title="Eat → Food: 0 (0%)">·</td><td class="c" style="--f:0.004" title="Eat → Help: 1 (0%)">1</td><td class="c" style="--f:0.016" title="Eat → Left: 4 (2%)">4</td><td class="c" style="--f:0.012" title="Eat → No: 3 (1%)">3</td><td class="c" style="--f:0.021" title="Eat → Pain: 5 (2%)">5</td><td class="c" style="--f:0.000" title="Eat → Stop: 0 (0%)">·</td><td class="c" style="--f:0.016" title="Eat → Time: 4 (2%)">4</td><td class="c" style="--f:0.000" title="Eat → Wash: 0 (0%)">·</td><td class="c" style="--f:0.119" title="Eat → Yes: 29 (12%)">29</td><td class="n">81 %</td></tr>
+<tr><th>Food</th><td class="c" style="--f:0.000" title="Food → Eat: 0 (0%)">·</td><td class="c diag" style="--f:0.893" title="Food → Food: 209 (89%)">209</td><td class="c" style="--f:0.000" title="Food → Help: 0 (0%)">·</td><td class="c" style="--f:0.021" title="Food → Left: 5 (2%)">5</td><td class="c" style="--f:0.017" title="Food → No: 4 (2%)">4</td><td class="c" style="--f:0.034" title="Food → Pain: 8 (3%)">8</td><td class="c" style="--f:0.004" title="Food → Stop: 1 (0%)">1</td><td class="c" style="--f:0.000" title="Food → Time: 0 (0%)">·</td><td class="c" style="--f:0.030" title="Food → Wash: 7 (3%)">7</td><td class="c" style="--f:0.000" title="Food → Yes: 0 (0%)">·</td><td class="n">89 %</td></tr>
+<tr><th>Help</th><td class="c" style="--f:0.000" title="Help → Eat: 0 (0%)">·</td><td class="c" style="--f:0.000" title="Help → Food: 0 (0%)">·</td><td class="c diag" style="--f:0.787" title="Help → Help: 163 (79%)">163</td><td class="c" style="--f:0.077" title="Help → Left: 16 (8%)">16</td><td class="c" style="--f:0.010" title="Help → No: 2 (1%)">2</td><td class="c" style="--f:0.005" title="Help → Pain: 1 (0%)">1</td><td class="c" style="--f:0.063" title="Help → Stop: 13 (6%)">13</td><td class="c" style="--f:0.043" title="Help → Time: 9 (4%)">9</td><td class="c" style="--f:0.000" title="Help → Wash: 0 (0%)">·</td><td class="c" style="--f:0.014" title="Help → Yes: 3 (1%)">3</td><td class="n">79 %</td></tr>
+<tr><th>Left</th><td class="c" style="--f:0.000" title="Left → Eat: 0 (0%)">·</td><td class="c" style="--f:0.008" title="Left → Food: 2 (1%)">2</td><td class="c" style="--f:0.021" title="Left → Help: 5 (2%)">5</td><td class="c diag" style="--f:0.933" title="Left → Left: 224 (93%)">224</td><td class="c" style="--f:0.000" title="Left → No: 0 (0%)">·</td><td class="c" style="--f:0.004" title="Left → Pain: 1 (0%)">1</td><td class="c" style="--f:0.004" title="Left → Stop: 1 (0%)">1</td><td class="c" style="--f:0.008" title="Left → Time: 2 (1%)">2</td><td class="c" style="--f:0.021" title="Left → Wash: 5 (2%)">5</td><td class="c" style="--f:0.000" title="Left → Yes: 0 (0%)">·</td><td class="n">93 %</td></tr>
+<tr><th>No</th><td class="c" style="--f:0.000" title="No → Eat: 0 (0%)">·</td><td class="c" style="--f:0.000" title="No → Food: 0 (0%)">·</td><td class="c" style="--f:0.000" title="No → Help: 0 (0%)">·</td><td class="c" style="--f:0.000" title="No → Left: 0 (0%)">·</td><td class="c diag" style="--f:0.920" title="No → No: 207 (92%)">207</td><td class="c" style="--f:0.000" title="No → Pain: 0 (0%)">·</td><td class="c" style="--f:0.049" title="No → Stop: 11 (5%)">11</td><td class="c" style="--f:0.013" title="No → Time: 3 (1%)">3</td><td class="c" style="--f:0.013" title="No → Wash: 3 (1%)">3</td><td class="c" style="--f:0.004" title="No → Yes: 1 (0%)">1</td><td class="n">92 %</td></tr>
+<tr><th>Pain</th><td class="c" style="--f:0.016" title="Pain → Eat: 4 (2%)">4</td><td class="c" style="--f:0.012" title="Pain → Food: 3 (1%)">3</td><td class="c" style="--f:0.000" title="Pain → Help: 0 (0%)">·</td><td class="c" style="--f:0.008" title="Pain → Left: 2 (1%)">2</td><td class="c" style="--f:0.000" title="Pain → No: 0 (0%)">·</td><td class="c diag" style="--f:0.963" title="Pain → Pain: 237 (96%)">237</td><td class="c" style="--f:0.000" title="Pain → Stop: 0 (0%)">·</td><td class="c" style="--f:0.000" title="Pain → Time: 0 (0%)">·</td><td class="c" style="--f:0.000" title="Pain → Wash: 0 (0%)">·</td><td class="c" style="--f:0.000" title="Pain → Yes: 0 (0%)">·</td><td class="n">96 %</td></tr>
+<tr><th>Stop</th><td class="c" style="--f:0.000" title="Stop → Eat: 0 (0%)">·</td><td class="c" style="--f:0.004" title="Stop → Food: 1 (0%)">1</td><td class="c" style="--f:0.056" title="Stop → Help: 13 (6%)">13</td><td class="c" style="--f:0.000" title="Stop → Left: 0 (0%)">·</td><td class="c" style="--f:0.022" title="Stop → No: 5 (2%)">5</td><td class="c" style="--f:0.000" title="Stop → Pain: 0 (0%)">·</td><td class="c diag" style="--f:0.892" title="Stop → Stop: 206 (89%)">206</td><td class="c" style="--f:0.017" title="Stop → Time: 4 (2%)">4</td><td class="c" style="--f:0.009" title="Stop → Wash: 2 (1%)">2</td><td class="c" style="--f:0.000" title="Stop → Yes: 0 (0%)">·</td><td class="n">89 %</td></tr>
+<tr><th>Time</th><td class="c" style="--f:0.029" title="Time → Eat: 7 (3%)">7</td><td class="c" style="--f:0.000" title="Time → Food: 0 (0%)">·</td><td class="c" style="--f:0.033" title="Time → Help: 8 (3%)">8</td><td class="c" style="--f:0.041" title="Time → Left: 10 (4%)">10</td><td class="c" style="--f:0.012" title="Time → No: 3 (1%)">3</td><td class="c" style="--f:0.000" title="Time → Pain: 0 (0%)">·</td><td class="c" style="--f:0.037" title="Time → Stop: 9 (4%)">9</td><td class="c diag" style="--f:0.827" title="Time → Time: 201 (83%)">201</td><td class="c" style="--f:0.004" title="Time → Wash: 1 (0%)">1</td><td class="c" style="--f:0.016" title="Time → Yes: 4 (2%)">4</td><td class="n">83 %</td></tr>
+<tr><th>Wash</th><td class="c" style="--f:0.000" title="Wash → Eat: 0 (0%)">·</td><td class="c" style="--f:0.017" title="Wash → Food: 4 (2%)">4</td><td class="c" style="--f:0.004" title="Wash → Help: 1 (0%)">1</td><td class="c" style="--f:0.022" title="Wash → Left: 5 (2%)">5</td><td class="c" style="--f:0.013" title="Wash → No: 3 (1%)">3</td><td class="c" style="--f:0.000" title="Wash → Pain: 0 (0%)">·</td><td class="c" style="--f:0.022" title="Wash → Stop: 5 (2%)">5</td><td class="c" style="--f:0.013" title="Wash → Time: 3 (1%)">3</td><td class="c diag" style="--f:0.896" title="Wash → Wash: 207 (90%)">207</td><td class="c" style="--f:0.013" title="Wash → Yes: 3 (1%)">3</td><td class="n">90 %</td></tr>
+<tr><th>Yes</th><td class="c" style="--f:0.107" title="Yes → Eat: 26 (11%)">26</td><td class="c" style="--f:0.000" title="Yes → Food: 0 (0%)">·</td><td class="c" style="--f:0.000" title="Yes → Help: 0 (0%)">·</td><td class="c" style="--f:0.000" title="Yes → Left: 0 (0%)">·</td><td class="c" style="--f:0.037" title="Yes → No: 9 (4%)">9</td><td class="c" style="--f:0.000" title="Yes → Pain: 0 (0%)">·</td><td class="c" style="--f:0.004" title="Yes → Stop: 1 (0%)">1</td><td class="c" style="--f:0.025" title="Yes → Time: 6 (2%)">6</td><td class="c" style="--f:0.000" title="Yes → Wash: 0 (0%)">·</td><td class="c diag" style="--f:0.827" title="Yes → Yes: 201 (83%)">201</td><td class="n">83 %</td></tr>
+</tbody></table></div>
+<p>The weakest word is <strong>Help</strong> (79 % recall); the single largest confusion is Eat predicted as Yes (29 of 243 trials). These are articulatory neighbours, which is the kind of error a decoder of speech should make and a decoder of sessions would not.</p>
+</section>
+<section id="limits"><h2><span class="num">7</span>Limitations and next steps</h2>
+<ul class="limits">
+<li><strong>One interleaved subject.</strong> The confound-free result rests on V alone: 10 sessions, 976 trials. It needs to be repeated on at least two more people before it is a finding rather than a demonstration.</li>
+<li><strong>Subject-specific.</strong> Cross-subject transfer tops out at 28.7 % on ten words. A usable device will need per-user calibration or far more subjects.</li>
+<li><strong>Digit and pilot numbers are confounded</strong> and stay that way; no re-analysis rescues them. Re-record the digits interleaved before quoting anything about digits.</li>
+<li><strong>No rest class.</strong> Every trial is a cued articulation. A deployable decoder must also recognise silence, and nothing here measures that.</li>
+<li><strong>Sealed word tests are unspent.</strong> No <code>--final-test</code> has been run on any word subject; it stays that way until the model choice is frozen.</li>
+<li><strong>Transfer learning is promising but measured on confounded data.</strong> Initialising the CNN-LSTM from the digit checkpoint gained +8.4 pts (Harshith, p < 0.001) and +5.2 pts (B, p = 0.0048) at 25% of the word data, shrinking to +3.3 pts and +0.8 pts at full data. Re-test on interleaved recordings.</li>
+</ul>
+<p><strong>Next.</strong> Record two more interleaved-word subjects and one interleaved-digit session per digit subject with the cued recorder that now writes labels per cue; add a rest class; then freeze the model on session-mode CV and spend the sealed word tests exactly once. EEG fusion waits until the EMG arm stands on more than one person.</p>
+</section>
+<footer><p>Rendered by <code>scripts/results_page.py</code>; every figure above is read from these files in <code>results/</code>: <code>V_DC_DECOMPOSITION.json</code>, <code>V_INTERLEAVED.json</code>, <code>WORDS_PILOT.json</code>, <code>WORDS_TRANSFER.json</code>, <code>classical_harshith_TEST.json</code>, <code>classical_harshith_blocked.json</code>, <code>classical_omar_TEST.json</code>, <code>classical_omar_blocked.json</code>, <code>classical_v_words_blocked.json</code>, <code>classical_v_words_session.json</code>, <code>cnn_lstm_harshith_TEST.json</code>, <code>cnn_lstm_harshith_blocked.json</code>, <code>cnn_lstm_harshith_blocked_abl_base.json</code>, <code>cnn_lstm_harshith_blocked_abl_burst.json</code>, <code>cnn_lstm_harshith_blocked_abl_noaug.json</code>, <code>cnn_lstm_harshith_blocked_abl_poolattn.json</code>, <code>cnn_lstm_harshith_blocked_abl_poollast.json</code>, <code>cnn_lstm_omar_TEST.json</code>, <code>cnn_lstm_omar_blocked.json</code>, <code>cnn_lstm_v_words_blocked.json</code>, <code>cnn_lstm_v_words_session.json</code>, <code>confound_harshith.json</code>, <code>confound_omar.json</code>. Acquisition constants come from <code>emg_pipeline/config.py</code>. Full reports: <code>results/V_INTERLEAVED.md</code>, <code>results/WORDS_PILOT.md</code>, <code>results/WORDS_TRANSFER.md</code>, <code>results/FINAL.md</code>.</p></footer>
+</main>
+</body>
+</html>

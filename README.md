@@ -142,11 +142,12 @@ interleaved across sessions.
 | `words_transfer.py` → `words_transfer_report.py` | digit-pretrained vs scratch CNN-LSTM → `results/WORDS_TRANSFER.{json,md}` |
 | `plot_dropped.py` | one PNG per QC-rejected trial, cross-checked against the cache's `qc_reason` |
 | `hash_manifest.py` | regenerate or verify `manifest.csv` over the raw trees |
+| `results_page.py` | renders `results/RESULTS.html`, the ten-minute reviewer brief, from `results/*.json` |
 | `recorder.py` | the cued recorder for new sessions: interleaved cue list, marker codes, sidecar JSON, pause / resume / ignore |
 
 ## What each `results/*.md` contains
 
-`results/` is git-ignored except for these six reports and the four
+`results/` is git-ignored except for these reports and the four
 `*_TEST.json` files; everything else there is regenerable from the commands
 above.
 
@@ -157,6 +158,7 @@ above.
 | `FINAL.md` | the sealed digit test, run once, with confusion matrices | CV vs test agreement; the caveat that these are session-confounded |
 | `WORDS_PILOT.md` | one-word-per-session pilot: cache ledger, sweep, confound probe, cross-subject transfer, per-word channels | the 98 % DC-only result that motivated the interleaved recording |
 | `WORDS_TRANSFER.md` | digit-pretrained vs scratch vs frozen CNN-LSTM on the word pilot, paired over folds and seeds | pretraining helps at low data and not at full data |
+| `RESULTS.html` | self-contained ten-minute brief: confound first, then V, transfer, confusion matrix, limitations; every number pulled from the JSONs | send this to a reviewer |
 | `V_INTERLEAVED.md` | the interleaved subject: confound probes against the pilot, blocked vs session mode, leave-one-session-out, transfer | **the headline result**: session identity no longer predicts the word |
 
 ## Rules the code enforces

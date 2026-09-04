@@ -1,0 +1,17 @@
+{
+ "burst": {
+  "acc": 0.8261038961038961,
+  "n": 558
+ },
+ "rest": {
+  "acc": 0.49120129870129875,
+  "n": 558
+ },
+ "dc": {
+  "acc": 1.0,
+  "n": 558
+ },
+ "burst_minus_rest": 0.33490259740259737,
+ "chance": 0.14285714285714285,
+ "model": "hudgins/lda, blocked 5-fold CV, train portion"
+}
