@@ -12,12 +12,11 @@ prints a table.
 """
 import numpy as np
 from . import config as C
-from .dataset import train_test, folds, discover
-from .io_brainflow import read_brainflow_csv
+from .dataset import folds, discover
 from .filters import emg_filter
 from .marker_repair import repair
 from .epoching import cut
-from .features import hudgins, burst_window
+from .features import hudgins
 from .classical import make
 from .evaluate import metrics
 

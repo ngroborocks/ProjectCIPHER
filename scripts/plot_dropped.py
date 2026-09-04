@@ -94,7 +94,7 @@ def check_cache(subject, found):
         print(f"  (no {npz}; skipping cache cross-check)"); return
     z = np.load(npz, allow_pickle=True)
     if "qc_reason" not in z.files:
-        print(f"  (cache predates qc_reason; rebuild with scripts/build_cache.py)"); return
+        print("  (cache predates qc_reason; rebuild with scripts/build_cache.py)"); return
     cached = {(int(s), int(o)): str(r)
               for s, o, r in zip(z["qc_session"], z["qc_order"], z["qc_reason"]) if str(r) != "ok"}
     mine = {(d["session"], d["trial"]): d["reason"] for d in found}

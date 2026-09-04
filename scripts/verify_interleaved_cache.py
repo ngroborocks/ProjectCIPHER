@@ -23,7 +23,6 @@ def verify(name):
     X, y, sess, order, split, meta = load_subject(name)
     words = C.WORD_CLASSES
     n_sess = len(np.unique(sess))
-    ok = True
 
     print(f"\n== {name}: X={X.shape}  {n_sess} sessions  "
           f"{len(np.unique(y))} classes  chance={100/len(np.unique(y)):.1f}%")
@@ -97,7 +96,6 @@ def verify(name):
     print(f"max sidecar-vs-CSV cue skew: "
           f"{max(meta[str(s)]['markers']['max_skew_samples'] for s in range(n_sess))} "
           f"samples")
-    return ok
 
 
 if __name__ == "__main__":

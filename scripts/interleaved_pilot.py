@@ -44,7 +44,6 @@ from emg_pipeline.marker_repair import cue_segments, segment_of
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_interleaved_cache as BIC
-import build_words_cache as BWC
 
 # Display names only, transcribed from docs/ELECTRODE_PLACEMENT.md. Ch N = Cyton
 # input pin N; do not renumber.
@@ -247,9 +246,9 @@ def main():
     R["cross"] = {}
     for src, dst in ((a.subject, "harshith_words"), ("harshith_words", a.subject),
                      (a.subject, "b_words"), ("b_words", a.subject)):
-        print(f"\n  raw features")
+        print("\n  raw features")
         R["cross"][f"{src}->{dst}"] = cross(src, dst)
-        print(f"  per-subject recentred features")
+        print("  per-subject recentred features")
         R["cross"][f"{src}->{dst}+rc"] = cross(src, dst, recentre=True)
 
     print("\n" + "=" * 78); print("STEP 6  per-word top-2 channels")

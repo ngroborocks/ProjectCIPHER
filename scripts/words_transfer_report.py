@@ -44,7 +44,7 @@ def main():
 
     A("# Digit-pretrained vs from-scratch CNN-LSTM on the word data")
     A("")
-    A(f"Rendered by `scripts/words_transfer_report.py` from `results/WORDS_TRANSFER.json`")
+    A("Rendered by `scripts/words_transfer_report.py` from `results/WORDS_TRANSFER.json`")
     A(f"({n_runs} training runs, already complete — nothing was retrained to produce this).")
     A("")
 

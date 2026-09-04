@@ -87,7 +87,7 @@ def sessions(root):
         yield p, word, side, cues
 
 
-def _leading_trim(rec, csv_path):
+def _leading_trim(rec):
     """How many rows read_brainflow_csv trimmed off the front of this file.
 
     Sidecar cue samples index the UNTRIMMED file; rec.markers index the trimmed
@@ -121,7 +121,7 @@ def build_session(sidecar_path, side):
     csv_path = sidecar_path.with_name(side["csv"])
     rec = read_brainflow_csv(csv_path)
     cues = side.get("cues", [])
-    n_lead = _leading_trim(rec, csv_path)
+    n_lead = _leading_trim(rec)
 
     # --- cue times from repair(), never from the sidecar ------------------
     markers, minfo = repair(rec)

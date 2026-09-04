@@ -8,7 +8,6 @@ which spends nothing: no label is predicted, no model is fit, no choice is made.
 Every check prints PASS or FAIL; exit code is nonzero if anything failed.
 """
 import hashlib
-import json
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -18,9 +17,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emg_pipeline import config as C
 from emg_pipeline.dataset import load_subject
-from emg_pipeline.io_brainflow import read_brainflow_csv
-from emg_pipeline.filters import emg_filter
-from emg_pipeline.epoching import cut
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_words_cache import build_session, sessions
@@ -168,8 +164,6 @@ def audit_recut(name, meta, X, y, sess, order, split):
         if word in found and len(cues) <= len(found[word][2]):
             continue
         found[word] = (p, side, cues)
-    z = np.load(C.CACHE_DIR / f"{name}.npz", allow_pickle=True)
-    qk, qs = z["qc_keep"], z["qc_session"]
     all_ok, checked = True, 0
     for word, md in meta.items():
         sid = C.WORD_CLASS_IDX[word]
@@ -183,7 +177,7 @@ def audit_recut(name, meta, X, y, sess, order, split):
             check(False, f"{word}: re-cut matches cache", f"shape {ep.shape} vs {cached.shape}, maxdiff {diff}")
             all_ok = False
         checked += len(cached)
-    check(all_ok, f"every word re-cuts bit-identical from its raw CSV", f"{checked} trials")
+    check(all_ok, "every word re-cuts bit-identical from its raw CSV", f"{checked} trials")
 
 
 # -------------------------------------------------------- cross-cache --------

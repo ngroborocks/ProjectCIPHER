@@ -69,8 +69,6 @@ def cm_table(cm, words):
 def main():
     jp = C.RESULTS_DIR / "WORDS_PILOT.json"
     R = json.loads(jp.read_text())
-    ten = list(C.WORD_CLASSES)
-    nine = [w for w in ten if w != "Eat"]
     L = []
     A = L.append
 
@@ -227,8 +225,8 @@ def main():
           f"mean {pct(p.get('mean',0))}, 95th percentile **{pct(p.get('p95',0))}** "
           f"(analytic chance {s['chance']:.1f} %).")
         A("")
-        A(f"`ensemble` is excluded from \"best\" — it soft-votes over a random forest and is the")
-        A(f"one cell that moves between runs.")
+        A("`ensemble` is excluded from \"best\" — it soft-votes over a random forest and is the")
+        A("one cell that moves between runs.")
         A("")
         A(f"Confusion matrix, `{best}`, summed over the 5 folds:")
         A("")
@@ -252,7 +250,7 @@ def main():
           f"**{pct(c['dc'])}** | {pct(c['burst_minus_rest'])} |")
     A("")
     hc, bc = R["confound"]["harshith_words"], R["confound"]["b_words"]
-    A(f"**Read this before quoting any within-subject number.** DC-only reaches")
+    A("**Read this before quoting any within-subject number.** DC-only reaches")
     A(f"**{pct(hc['dc'])}** for Harshith and **{pct(bc['dc'])}** for B. The raw electrode offset")
     A("alone — a quantity that contains no muscle activity whatsoever — identifies the word")
     A("almost perfectly, because each word *is* a session and each session has its own")
@@ -340,10 +338,6 @@ def main():
     A("## 7. What these numbers mean")
     A("")
     h = R["sweep"]["harshith_words@10"]; b = R["sweep"]["b_words@10"]
-    hb = max(v["acc"] for k, v in R["cross"]["b_words->harshith_words@10"].items() if not k.startswith("_"))
-    hbr = max(v["acc"] for k, v in R["cross"]["b_words->harshith_words@10+rc"].items() if not k.startswith("_"))
-    bh = max(v["acc"] for k, v in R["cross"]["harshith_words->b_words@10"].items() if not k.startswith("_"))
-    bhr = max(v["acc"] for k, v in R["cross"]["harshith_words->b_words@10+rc"].items() if not k.startswith("_"))
     A(f"The within-subject numbers in this report — {pct(h['cells'][h['best']]['acc'][0])} for")
     A(f"Harshith and {pct(b['cells'][b['best']]['acc'][0])} for B, against a 10 % chance rate —")
     A("are upper bounds, and they are inflated by session identity rather than by word decoding.")

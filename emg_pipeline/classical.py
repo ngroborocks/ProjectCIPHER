@@ -1,5 +1,4 @@
 """Module 9 — classical classifiers (the set the paper's Methods describe)."""
-import numpy as np
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis as LDA

@@ -22,8 +22,7 @@ from scipy.stats import binomtest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emg_pipeline import config as C
-from emg_pipeline.dataset import load_subject, train_test, folds
-from emg_pipeline.io_brainflow import read_brainflow_csv
+from emg_pipeline.dataset import load_subject, folds
 from emg_pipeline.filters import emg_filter
 from emg_pipeline.epoching import cut
 from emg_pipeline.features import FEATURE_SETS, Riemann, hudgins, burst_window

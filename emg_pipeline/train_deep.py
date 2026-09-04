@@ -8,7 +8,7 @@ keep a variant's JSON from overwriting the headline run. The epoch-window
 ablation needs no switch -- it is a different cache, so point CIPHER_CACHE at
 one built with a different C.EPOCH.
 """
-import argparse, json, time
+import argparse, time
 import numpy as np
 import torch, torch.nn as nn
 from . import config as C
