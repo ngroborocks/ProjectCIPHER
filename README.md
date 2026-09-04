@@ -142,6 +142,7 @@ interleaved across sessions.
 | `words_transfer.py` → `words_transfer_report.py` | digit-pretrained vs scratch CNN-LSTM → `results/WORDS_TRANSFER.{json,md}` |
 | `plot_dropped.py` | one PNG per QC-rejected trial, cross-checked against the cache's `qc_reason` |
 | `hash_manifest.py` | regenerate or verify `manifest.csv` over the raw trees |
+| `code_reference.py` | regenerates `docs/CODE_REFERENCE.md` from the source tree with `ast`; never imports what it documents |
 | `results_page.py` | renders `results/RESULTS.html`, the ten-minute reviewer brief, from `results/*.json` |
 | `recorder.py` | the cued recorder for new sessions: interleaved cue list, marker codes, sidecar JSON, pause / resume / ignore |
 
@@ -179,5 +180,6 @@ above.
 verdict and the marker-reconstruction validation), `docs/SETUP_NOTES.md`,
 `docs/ELECTRODE_PLACEMENT.md` (the channel standard; do not renumber),
 `docs/LITERATURE_NOTES.md`, `docs/CLAUDE_CODE_PROMPTS.md` (the task-by-task
-build log with acceptance checklists), `docs/CODE_REFERENCE.md` (per-function
-reference generated 24 Aug 2026; predates the word scripts).
+build log with acceptance checklists), `docs/CODE_REFERENCE.md` (every file,
+signature, docstring, constant and CLI flag, generated from the source by
+`python scripts/code_reference.py`; rerun it after any change).
