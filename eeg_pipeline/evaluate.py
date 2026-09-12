@@ -1,0 +1,36 @@
+"""EEG module 10 — metrics + confusion-matrix printing.
+
+Identical helpers to emg_pipeline.evaluate (pure sklearn, modality-free),
+duplicated so eeg_pipeline/ stands alone.
+"""
+import json
+import numpy as np
+from sklearn.metrics import (accuracy_score, precision_score, recall_score,
+                             f1_score, confusion_matrix)
+
+
+def metrics(y_true, y_pred, labels=None):
+    return {"acc": accuracy_score(y_true, y_pred),
+            "precision": precision_score(y_true, y_pred, average="macro", zero_division=0),
+            "recall": recall_score(y_true, y_pred, average="macro", zero_division=0),
+            "f1": f1_score(y_true, y_pred, average="macro", zero_division=0),
+            "cm": confusion_matrix(y_true, y_pred, labels=labels).tolist()}
+
+
+def summarize(fold_metrics):
+    keys = ["acc", "precision", "recall", "f1"]
+    out = {k: (float(np.mean([m[k] for m in fold_metrics])),
+               float(np.std([m[k] for m in fold_metrics]))) for k in keys}
+    out["cm"] = np.sum([m["cm"] for m in fold_metrics], axis=0).tolist()
+    return out
+
+
+def print_cm(cm, labels):
+    print("        " + " ".join(f"{l[:3]:>4}" for l in labels))
+    for i, row in enumerate(cm):
+        print(f"  {labels[i][:5]:6} " + " ".join(f"{v:4d}" for v in row))
+
+
+def save(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, indent=1))
